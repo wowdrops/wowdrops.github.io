@@ -14,6 +14,9 @@ window.initPaysCrudDates = function () {
 };
 
 window.loadPaysCrudData = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var start = document.getElementById('pc-flt-start').value;
   var end = document.getElementById('pc-flt-end').value;
   var tbody = document.getElementById('pays-crud-tbody');
@@ -21,17 +24,21 @@ window.loadPaysCrudData = async function () {
   if(tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center py-12 text-emerald-500 animate-pulse font-black uppercase tracking-widest">Loading Payments...</td></tr>';
 
   try {
-    const { data, error } = await window.supabase1
-      .from('pays')
-      .select('*')
-      .gte('payment_date', start)
-      .lte('payment_date', end)
-      .order('payment_date', { ascending: false })
-      .order('id', { ascending: false });
+    const { data: res, error } = await window.supabase1.rpc('rpc_565_get_pays', {
+      p_session_token: token,
+      p_start_date: start,
+      p_end_date: end
+    });
 
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load payments.");
+    }
 
-    if (!data || data.length === 0) {
+    const data = res.data || [];
+
+    if (data.length === 0) {
       if(tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center py-12 text-slate-400 font-bold uppercase tracking-widest">No payment logs found for this date range.</td></tr>';
       
       var sumRecEl = document.getElementById('sum-pay-records'); if(sumRecEl) sumRecEl.innerText = "0";
@@ -128,6 +135,9 @@ window.editPaysRecord = function (index) {
 };
 
 window.submitPaysCrud = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var cpnNo = document.getElementById('pc-cpn').value.trim().toUpperCase();
   var amountVal = document.getElementById('pc-amount').value;
 
@@ -143,24 +153,8 @@ window.submitPaysCrud = async function () {
   try {
     const isEdit = document.getElementById('pc-isEdit').value === 'true';
     const recordId = document.getElementById('pc-uniqueNo').value;
-    const currentUser = window.activeAdminSession ? window.activeAdminSession.username : 'ADMIN';
     const now = new Date();
     const time24 = String(now.getHours()).padStart(2, '0') + ":" + String(now.getMinutes()).padStart(2, '0') + ":" + String(now.getSeconds()).padStart(2, '0');
-
-    let custName = null, custContact = null, apt = null, blk = null, dr = null;
-    const { data: custData } = await window.supabase1
-      .from('ac_customers')
-      .select('poc1, con1, apartment, block, door')
-      .eq('cpn_no', cpnNo)
-      .maybeSingle();
-
-    if (custData) {
-      custName = custData.poc1;
-      custContact = custData.con1;
-      apt = custData.apartment;
-      blk = custData.block;
-      dr = custData.door;
-    }
 
     var payload = {
       cpn_no: cpnNo,
@@ -168,29 +162,26 @@ window.submitPaysCrud = async function () {
       amount: parseFloat(amountVal),
       mode: document.getElementById('pc-mode').value,
       comment: document.getElementById('pc-remark').value,
-      name: custName,
-      contact: custContact,
-      apartment: apt,
-      block: blk,
-      door: dr
+      time_24hr: time24
     };
 
-    if (isEdit) {
-      const { error } = await window.supabase1.from('pays').update(payload).eq('id', recordId);
-      if (error) throw error;
-      if (window.showToast) window.showToast("Payment record updated successfully.", "success");
-    } else {
-      var newUniqueNo = "PAY_" + now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0') + now.getHours() + now.getMinutes() + now.getSeconds() + "_0_" + Math.random().toString().replace(".", "_");
-
-      payload.unique_no = newUniqueNo;
-      payload.time_24hr = time24;
-      payload.created_at = now.toISOString();
-      payload.created_by = currentUser;
-
-      const { error } = await window.supabase1.from('pays').insert([payload]);
-      if (error) throw error;
-      if (window.showToast) window.showToast("Payment logged successfully.", "success");
+    if (!isEdit) {
+      payload.unique_no = "PAY_" + now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0') + now.getHours() + now.getMinutes() + now.getSeconds() + "_0_" + Math.random().toString().replace(".", "_");
     }
+
+    const { data: res, error } = await window.supabase1.rpc('rpc_565_save_pays', {
+      p_session_token: token,
+      p_record_id: isEdit ? Number(recordId) : null,
+      p_payload: payload
+    });
+
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Save payment failed.");
+    }
+
+    if (window.showToast) window.showToast(isEdit ? "Payment record updated successfully." : "Payment logged successfully.", "success");
 
     if(typeof window.closeModal === 'function') window.closeModal('pays-crud-modal');
     else document.getElementById('pays-crud-modal').classList.add('hidden');
@@ -205,10 +196,21 @@ window.submitPaysCrud = async function () {
 };
 
 window.deletePaysRecord = async function (id) {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (!confirm("Warning: Deleting this payment record cannot be undone. Proceed?")) return;
   try {
-    const { error } = await window.supabase1.from('pays').delete().eq('id', id);
+    const { data: res, error } = await window.supabase1.rpc('rpc_565_delete_pays', {
+      p_session_token: token,
+      p_record_id: Number(id)
+    });
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Delete failed.");
+    }
+
     if (window.showToast) window.showToast("Payment record deleted successfully.", "success");
     window.loadPaysCrudData();
   } catch (err) {

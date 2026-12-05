@@ -1,7 +1,10 @@
 // =====================================
-// 2. DAILY SALES REPORT (Supabase)
+// 2. DAILY SALES REPORT (Zero-Trust RPC)
 // =====================================
 window.generateDailySalesReport = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var monthStr = document.getElementById('report-month').value;
   var tbody = document.getElementById('report-tbody');
   
@@ -21,15 +24,21 @@ window.generateDailySalesReport = async function () {
     const endMonth = String(nextMonthDate.getMonth() + 1).padStart(2, '0');
     const endDateStr = `${endYear}-${endMonth}-01`;
 
-    const { data: salesData, error: salesErr } = await window.supabase1
-      .from('sales')
-      .select('del_date, act_d, act_e, amount')
-      .gte('del_date', startDateStr)
-      .lt('del_date', endDateStr);
+    const { data: res, error: salesErr } = await window.supabase1.rpc('rpc_580_1_get_daily_sales_report', {
+      p_session_token: token,
+      p_start_date: startDateStr,
+      p_end_date: endDateStr
+    });
 
     if (salesErr) throw salesErr;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load report.");
+    }
 
-    if (!salesData || salesData.length === 0) {
+    const salesData = res.data || [];
+
+    if (salesData.length === 0) {
       tbody.innerHTML = "<tr><td colspan='4' class='px-6 py-12 text-center text-slate-400 dark:text-slate-500 font-bold text-2xl'>No records found for this month.</td></tr>";
       document.getElementById('sum-rev').innerText = "₹0.00";
       document.getElementById('sum-cans').innerText = "0 Cans";

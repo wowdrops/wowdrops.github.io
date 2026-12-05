@@ -70,24 +70,25 @@
                 var endInput = document.getElementById('filter-end-date'); if (endInput) endInput.value = today.toISOString().split('T')[0];
 
                 var savedUser = localStorage.getItem('wd_staff_user');
-                if (savedUser) {
+                var token = localStorage.getItem('wd_session_token');
+                if (savedUser && token) {
                     try { window.currentUser = JSON.parse(savedUser); } catch (e) { window.currentUser = null; }
                     if (window.currentUser) {
                         try {
-                            const { data: userData } = await window.supabase1
-                                .from('users')
-                                .select('status, app_roles')
-                                .eq('username', window.currentUser.username)
-                                .maybeSingle();
+                            const { data: res, error } = await window.supabase1.rpc('rpc_401_verify_session', {
+                                p_session_token: token
+                            });
 
-                            if (!userData || String(userData.status).toUpperCase() !== 'ACTIVE') {
+                            if (error) throw error;
+
+                            if (!res || !res.success) {
                                 window.logout();
-                                window.showToast("Your account has been deactivated.", false);
+                                window.showToast("Session expired or account deactivated.", false);
                                 return;
                             }
 
                             // Live-update roles based on JSON
-                            let updatedRole = parseAppRoles(userData.app_roles);
+                            let updatedRole = parseAppRoles(res.app_roles);
                             if (updatedRole === "UNDEFINED") {
                                 window.logout();
                                 window.showToast("Delivery App access revoked.", false);
@@ -106,11 +107,20 @@
                             if (window.updateSyncCount) window.updateSyncCount();
                             window.switchView('view-dashboard');
                         } catch (e) {
+                            // Offline fallback: allow local operations if network is down
+                            var nameDisplay = document.getElementById('driver-name-display');
+                            if (nameDisplay) nameDisplay.innerText = window.currentUser.username;
+                            var header = document.getElementById('main-header'); if (header) header.classList.remove('hidden');
+
                             window.setupRoleBasedUI();
                             if (window.loadLocalData) window.loadLocalData();
+                            if (window.updateSyncCount) window.updateSyncCount();
                             window.switchView('view-dashboard');
                         }
                     }
+                } else if (savedUser && !token) {
+                    // Force clean re-login if old session lacks a token
+                    window.logout();
                 }
             });
         }
@@ -144,10 +154,18 @@
             window.showLoader('Authenticating...');
             const inputHash = await hashDeliveryPassword(pass);
 
-            // --- NEW: SECURE RPC CALL ---
-            const { data: result, error } = await window.supabase1.rpc('authenticate_user_secure', {
+            // Generate or fetch a persistent Device ID for this driver's phone
+            let deviceId = localStorage.getItem('wd_device_id');
+            if (!deviceId) {
+                deviceId = 'del_' + Math.random().toString(36).substr(2, 9);
+                localStorage.setItem('wd_device_id', deviceId);
+            }
+
+            // --- SECURE ZERO-TRUST RPC CALL ---
+            const { data: result, error } = await window.supabase1.rpc('rpc_401_login', {
                 p_username: id,
                 p_password_hash: inputHash,
+                p_device_id: deviceId,
                 p_module: 'DELIVERY'
             });
 
@@ -159,11 +177,12 @@
             if (!result.success) {
                 if (result.error === 'REQUIRES_SETUP') {
                     window.showForgotPassword();
-                    document.getElementById('otp-step-1').classList.add('hidden');
-                    document.getElementById('otp-step-2').classList.remove('hidden');
+                    //document.getElementById('fp-step-1').classList.add('hidden');
+                    //document.getElementById('fp-step-2').classList.remove('hidden');
                     document.getElementById('fp-user').value = result.mail_id;
                     return window.showToast("Account activation required. Setup access via OTP.", true);
                 }
+                
                 if (result.error === 'ACCOUNT_INACTIVE') return window.showToast("Account is disabled or terminated.", false);
                 if (result.error === 'NO_ROLE_ASSIGNED') return window.showToast("Access Denied: You do not have Delivery App permissions.", false);
 
@@ -171,13 +190,15 @@
             }
 
             // --- SUCCESS! BUILD DELIVERY SESSION ---
-            // result.app_roles contains the full JSON (e.g. {"ADMIN": [], "DELIVERY": ["DRIVER"]})
             let roleString = parseAppRoles(result.app_roles);
 
             if (roleString === "UNDEFINED") {
                 window.showToast("Access Denied: Role parsing failed.", false);
                 return;
             }
+
+            // SAVE THE SECURE SESSION TOKEN
+            localStorage.setItem('wd_session_token', result.session_token);
 
             var sessionData = {
                 username: result.username,
@@ -201,41 +222,50 @@
         }
     };
 
-    window.logout = function () {
-        localStorage.removeItem('wd_staff_user'); localStorage.removeItem('wd_pending_data'); localStorage.removeItem('wd_all_data');
-        document.getElementById('main-header').classList.add('hidden'); window.switchView('view-login');
-    };
-    /*
-    window.factoryResetApp = function () {
-        if (confirm("⚠️ WARNING: This will delete any pending offline data, clear your route cache, and log you out. Use this only if the app is stuck.\n\nContinue with Reset?")) {
-            localStorage.clear();
-            if (window.db) {
-                try {
-                    var txn = window.db.transaction(["deliveries", "unloads", "loads"], "readwrite");
-                    txn.objectStore("deliveries").clear();
-                    txn.objectStore("unloads").clear();
-                    txn.objectStore("loads").clear();
-                    txn.oncomplete = function () { window.location.reload(true); };
-                } catch (e) { window.location.reload(true); }
-            } else { window.location.reload(true); }
-        }
-    };*/
+    window.logout = async function () {
+        const token = localStorage.getItem('wd_session_token');
 
-    window.factoryResetApp = function () {
+        // 1. Kill the session securely in the database
+        if (token) {
+            try {
+                await window.supabase1.rpc('rpc_405_logout', { p_session_token: token });
+            } catch (e) {
+                console.error("DB session cleanup failed", e);
+            }
+        }
+
+        // 2. Wipe the local storage
+        localStorage.removeItem('wd_staff_user');
+        localStorage.removeItem('wd_pending_data');
+        localStorage.removeItem('wd_all_data');
+        localStorage.removeItem('wd_session_token'); // <-- SECURE TOKEN REMOVED
+
+        document.getElementById('main-header').classList.add('hidden');
+        window.switchView('view-login');
+    };
+
+    window.factoryResetApp = async function () {
         if (confirm("⚠️ WARNING: This will delete any pending offline data, clear your route cache, and log you out. Use this only if the app is stuck.\n\nContinue with Reset?")) {
-            localStorage.clear();
+
+            // Kill DB session before clearing local storage
+            const token = localStorage.getItem('wd_session_token');
+            if (token) {
+                try { await window.supabase1.rpc('rpc_405_logout', { p_session_token: token }); } catch (e) { }
+            }
+
+            localStorage.clear(); // Wipes wd_session_token and everything else
+
             if (window.indexedDB) {
-                // FORCE DELETE the entire local database instead of gently clearing it
                 var req = window.indexedDB.deleteDatabase("WOWDROPS_Ops");
                 req.onsuccess = function () { window.location.reload(true); };
                 req.onerror = function () { window.location.reload(true); };
                 req.onblocked = function () { window.location.reload(true); };
-            } else { 
-                window.location.reload(true); 
+            } else {
+                window.location.reload(true);
             }
         }
     };
-
+    
     window.showForgotPassword = function () {
         var currentUserInput = document.getElementById('login-user').value;
         document.getElementById('fp-user').value = currentUserInput;
@@ -252,30 +282,28 @@
 
         window.showLoader('Sending OTP...');
         try {
-            const { data: userData, error: checkErr } = await window.supabase1
-                .from('users')
-                .select('mail_id')
-                .or(`username.eq.${user},mail_id.eq.${user}`)
-                .maybeSingle();
+            const otp = Math.floor(100000 + Math.random() * 900000).toString();
 
-            if (checkErr || !userData || !userData.mail_id) {
+            const { data: res, error } = await window.supabase1.rpc('rpc_402_request_otp', {
+                p_user_input: user,
+                p_otp: otp
+            });
+
+            if (error) throw error;
+            if (!res || !res.success) {
                 window.hideLoader();
-                return window.showToast("Email address not found in database.", false);
+                return window.showToast(res?.error || "Email address not found in database.", false);
             }
 
-            const otp = Math.floor(100000 + Math.random() * 900000).toString();
-            const expiry = new Date(new Date().getTime() + (10 * 60 * 1000)).toISOString();
+            const webhookUrl = res.webhook_url;
+            if (!webhookUrl) {
+                window.hideLoader();
+                return window.showToast("Webhook URL is missing in system setup.", false);
+            }
 
-            const { error: updateErr } = await window.supabase1
-                .from('users')
-                .update({ otp: otp, otp_expiry: expiry })
-                .eq('mail_id', userData.mail_id);
-
-            if (updateErr) throw updateErr;
-
-            await fetch(GAS_WEBHOOK_URL, {
+            await fetch(webhookUrl, {
                 method: 'POST',
-                body: JSON.stringify({ email: userData.mail_id, otp: otp }),
+                body: JSON.stringify({ email: res.mail_id, otp: otp }),
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' }
             });
 
@@ -298,35 +326,19 @@
 
         window.showLoader('Verifying...');
         try {
-            const { data: userData, error } = await window.supabase1
-                .from('users')
-                .select('mail_id, otp, otp_expiry')
-                .or(`username.eq.${user},mail_id.eq.${user}`)
-                .maybeSingle();
-
-            if (error || !userData) {
-                window.hideLoader();
-                return window.showToast("User record not found.", false);
-            }
-
-            if (new Date() > new Date(userData.otp_expiry)) {
-                window.hideLoader();
-                return window.showToast("OTP verification code has expired.", false);
-            }
-
-            if (String(userData.otp).trim() !== otp) {
-                window.hideLoader();
-                return window.showToast("Invalid OTP code entered.", false);
-            }
-
             const hashedPass = await hashDeliveryPassword(newPass);
-            const { error: updateErr } = await window.supabase1
-                .from('users')
-                .update({ password_hash: hashedPass, otp: null, otp_expiry: null })
-                .eq('mail_id', userData.mail_id);
+
+            const { data: res, error } = await window.supabase1.rpc('rpc_402_reset_password', {
+                p_user_input: user,
+                p_otp: otp,
+                p_new_password_hash: hashedPass
+            });
 
             window.hideLoader();
-            if (updateErr) throw updateErr;
+            if (error) throw error;
+            if (!res || !res.success) {
+                return window.showToast(res?.error || "Password reset failed.", false);
+            }
 
             window.showToast("Password configured successfully! Please login.", true);
             document.getElementById('login-user').value = user;
@@ -387,13 +399,23 @@
     };
 
     window.switchView = function (viewId) {
-        var views = ['view-report-master', 'view-forgot-password', 'view-login', 'view-dashboard', 'view-operations', 'view-processed', 'view-change-password', 'view-report-driver', 'view-report-delivery', 'view-report-block-variance', 'view-report-door-variance', 'view-report-pending-audit', 'view-report-eod', 'view-report-exceptions'];
+        var views = ['view-shifts', 'view-report-master', 'view-forgot-password', 'view-login', 'view-dashboard', 'view-operations', 'view-processed', 'view-change-password', 'view-report-driver', 'view-report-delivery', 'view-report-block-variance', 'view-report-door-variance', 'view-report-pending-audit', 'view-report-eod', 'view-report-exceptions'];
         for (var i = 0; i < views.length; i++) {
             var v = document.getElementById(views[i]);
             if (v) v.classList.add('hidden');
         }
         var target = document.getElementById(viewId);
         if (target) target.classList.remove('hidden');
+
+        // Guarantee header stays visible on all authenticated views
+        var header = document.getElementById('main-header');
+        if (header) {
+            if (viewId === 'view-login' || viewId === 'view-forgot-password') {
+                header.classList.add('hidden');
+            } else if (window.currentUser) {
+                header.classList.remove('hidden');
+            }
+        }
         window.scrollTo(0, 0);
     };
 
@@ -520,27 +542,30 @@
 
         if (!currentPass || newPass.length < 4) return window.showToast("Provide current and new secure password.", false);
 
+        const token = localStorage.getItem('wd_session_token');
+        if (!token) {
+            window.logout();
+            return window.showToast("Session missing. Please log in again.", false);
+        }
+
         window.showLoader('Updating Password...');
         try {
             const inputHash = await hashDeliveryPassword(currentPass);
-            const { data: uData, error: uErr } = await window.supabase1
-                .from('users')
-                .select('password_hash')
-                .eq('username', window.currentUser.username)
-                .single();
-
-            if (uErr || uData.password_hash !== inputHash) {
-                window.hideLoader();
-                return window.showToast("Current password validation failed.", false);
-            }
-
             const newHash = await hashDeliveryPassword(newPass);
-            await window.supabase1
-                .from('users')
-                .update({ password_hash: newHash })
-                .eq('username', window.currentUser.username);
+
+            const { data: res, error } = await window.supabase1.rpc('rpc_402_change_password', {
+                p_session_token: token,
+                p_current_hash: inputHash,
+                p_new_hash: newHash
+            });
 
             window.hideLoader();
+            if (error) throw error;
+
+            if (!res || !res.success) {
+                return window.showToast(res?.error || "Current password validation failed.", false);
+            }
+
             window.showToast("Password updated successfully.", true);
             window.switchView('view-dashboard');
         } catch (err) {
@@ -552,157 +577,67 @@
     // ===============================================
     // SHIFT_LOG AUTO-CLOCK-IN & GATEKEEPER LOGIC
     // ===============================================
+    // ===============================================
+    // SHIFT_LOG AUTO-CLOCK-IN & GATEKEEPER LOGIC
+    // ===============================================
     window.fetchOrdersFromServer = async function () {
         if (!navigator.onLine) { window.showToast("Offline mode.", false); return; }
+
+        const token = localStorage.getItem('wd_session_token');
+        if (!token || !window.currentUser) {
+            window.logout();
+            return window.showToast("Session missing. Please log in again.", false);
+        }
+
         window.showLoader('Checking Route & Shift...');
 
         try {
-            const supa = window.supabase1;
             const todayStr = new Date().toISOString().split('T')[0];
 
-            // 1. FETCH ROUTE FIRST (The Multi-Trip Trigger)
-            const { data: routeData, error: routeErr } = await supa
-                .from('deliveries')
-                .select('*')
-                .order('apartment', { ascending: true })
-                .order('block', { ascending: true })
-                .order('door', { ascending: true });
+            const { data: res, error } = await window.supabase1.rpc('rpc_403_get_route', {
+                p_session_token: token,
+                p_today_str: todayStr,
+                p_role: window.currentUser.role || ''
+            });
 
-            if (routeErr) throw routeErr;
+            if (error) throw error;
 
-            // If the table is empty, the driver is done for now. Do NOT create a trip.
-            if (!routeData || routeData.length === 0) {
+            if (!res || !res.success) {
                 window.hideLoader();
-                document.getElementById('main-header').classList.add('hidden');
+                if (res && res.error === 'INVALID_SESSION') {
+                    window.logout();
+                    return window.showToast("Session expired. Please log in again.", false);
+                }
+                if (res && res.error === 'GATEKEEPER_ACTIVE') {
+                    alert("⛔ GATEKEEPER ACTIVE\n\nYou have an open shift from a previous date (" + res.oldest_shift_date + ").\n\nYou must enter the EOD Handshake PIN to close that shift before you can load a new route.");
+                    return;
+                }
+                if (res && res.error === 'ROUTE_BLOCKED_QC') {
+                    alert("🛑 ROUTE BLOCKED\n\nYour previous trip is completed but is waiting for Admin QC processing. You cannot start a new trip until the admin moves these to sales.");
+                    return;
+                }
+                throw new Error(res?.error || "Route check failed.");
+            }
 
-                // Clear local storage so dashboard resets
+            // If the table is empty, the driver is done for now.
+            if (res.empty_route) {
+                window.hideLoader();
+
                 localStorage.removeItem('wd_pending_data');
                 localStorage.removeItem('wd_all_data');
+                localStorage.removeItem('wd_server_summary');
                 window.pendingData = {}; window.allData = {}; window.serverSummary = null;
+                if (window.populateApts) window.populateApts();
+                if (window.calculateDashboardStats) window.calculateDashboardStats();
 
                 return window.showToast("✅ No active route found. You are off duty.", true);
             }
 
-            // --- FIX: FETCH SYSTEM CONFIG VARIABLES ---
-            const { data: setupData } = await supa.from('setup').select('key, value').in('key', ['VJ_PRICE']);
-            
-            let vjPrice = window.APP_CONFIG.VJ_PRICE;
-            
-            if (setupData && setupData.length > 0) {
-                vjPrice = Number(setupData[0].value) || vjPrice;
-            }
-
+            let vjPrice = Number(res.vj_price) || window.APP_CONFIG.VJ_PRICE;
             window.APP_CONFIG.VJ_PRICE = vjPrice;
             localStorage.setItem('wd_sys_config', JSON.stringify({ vjPrice: vjPrice }));
-            // ---------------------------------------------------------
 
-            // 2. WE HAVE A ROUTE! Now handle the EOD Trip & Shift logic.
-            if (window.currentUser && window.currentUser.username) {
-
-                // GATEKEEPER: Check for open shifts from PREVIOUS days
-                const { data: activeShifts } = await supa
-                    .from('shift_log')
-                    .select('id, created_at')
-                    .eq('mail_id', window.currentUser.username)
-                    .eq('status', 'Active')
-                    .order('created_at', { ascending: true });
-
-                if (activeShifts && activeShifts.length > 0) {
-                    let oldestShiftDate = activeShifts[0].created_at.split('T')[0];
-                    if (oldestShiftDate < todayStr) {
-                        window.hideLoader();
-                        alert("⛔ GATEKEEPER ACTIVE\n\nYou have an open shift from a previous date (" + oldestShiftDate + ").\n\nYou must enter the EOD Handshake PIN to close that shift before you can load a new route.");
-                        return;
-                    }
-                }
-
-                // Locate or Create today's Active Master Trip
-                let activeTripId = null;
-                const { data: todayTrips } = await supa
-                    .from('eod_log')
-                    .select('id, status')
-                    .gte('created_at', todayStr + 'T00:00:00')
-                    // NEW: Fetch ALL trips for today, including completed ones
-                    .order('created_at', { ascending: false })
-                    .limit(1);
-
-                // NEW STRICT LOGIC
-                if (todayTrips && todayTrips.length > 0) {
-                    let latestTrip = todayTrips[0];
-                    if (latestTrip.status === 'Completed' || latestTrip.status === 'Completed (Shortage)') {
-                        // Check if deliveries are still sitting in the QC queue
-                        const { count: pendingDelCount } = await supa.from('deliveries')
-                            .select('*', { count: 'exact', head: true })
-                            .eq('trip_id', latestTrip.id);
-                            
-                        if (pendingDelCount > 0) {
-                            window.hideLoader();
-                            document.getElementById('main-header').classList.add('hidden');
-                            alert("🛑 ROUTE BLOCKED\n\nYour previous trip is completed but is waiting for Admin QC processing. You cannot start a new trip until the admin moves these to sales.");
-                            return;
-                        }
-                    }
-                    activeTripId = latestTrip.id;
-                } else {
-                    let routeDispatchVj = 0;
-                    let routeDispatchNvj = 0;
-                    (routeData || []).forEach(row => {
-                        let ordD = Number(row.ord_d || 0);
-                        let repQty = Number(row.replace_qty || 0);
-                        let totalNeeded = ordD + repQty;
-
-                        let advance = Number(row.can_deposit || row.advance_amount || 0);
-                        let maxVj = Math.floor(advance / vjPrice);
-                        let expVj = Math.min(maxVj, totalNeeded);
-
-                        routeDispatchVj += expVj;
-                        routeDispatchNvj += (totalNeeded - expVj);
-                    });
-
-                    let driverEmail = window.currentUser.role.includes('DRIVER') ? window.currentUser.username : 'AUTO_CREATED_FOR_TEAM';
-
-                    const { data: newTrip, error: tripErr } = await supa
-                        .from('eod_log')
-                        .insert([{
-                            driver_mail_id: driverEmail,
-                            status: 'Active'
-                        }])
-                        .select('id')
-                        .single();
-                    if (tripErr) throw tripErr;
-                    activeTripId = newTrip.id;
-
-                    await supa.from('van_dispatch_log').insert([{
-                        dispatch_date: todayStr,
-                        driver_mail_id: driverEmail,
-                        load_full_vj: routeDispatchVj,
-                        load_full_nvj: routeDispatchNvj,
-                        trip_id: activeTripId // <-- STAMPS TRIP ID
-                    }]);
-                }
-
-                // <-- NEW: Stamp all untracked deliveries with this active Trip ID
-                await supa.from('deliveries')
-                    .update({ trip_id: activeTripId })
-                    .is('trip_id', null);
-
-                // Ensure user is clocked in to THIS specific trip
-                const { data: myShift } = await supa
-                    .from('shift_log')
-                    .select('id')
-                    .eq('mail_id', window.currentUser.username)
-                    .eq('trip_id', activeTripId)
-                    .maybeSingle();
-
-                if (!myShift) {
-                    await supa.from('shift_log').insert([{
-                        trip_id: activeTripId,
-                        mail_id: window.currentUser.username,
-                        role: window.currentUser.role,
-                        status: 'Active'
-                    }]);
-                }
-            }
+            const routeData = res.route_data || [];
 
             window.showLoader('Processing Route...');
 
@@ -734,7 +669,7 @@
                 var isPending = (!deliveryEnterOn || v2bLink === "" || b2vLink === "");
                 if (isPending) pendingBlocksSet[blockKey] = true;
 
-                var doorDone = !!deliveryEnterOn;//checking point
+                var doorDone = !!deliveryEnterOn;
                 summary.totalDoors++;
 
                 var ordD = Number(row.ord_d || 0);
@@ -836,116 +771,357 @@
     };
 
     // ===============================================
-    // HANDSHAKE & CLOCK OUT LOGIC
+    // TRANSPARENT HANDSHAKE, QUEUE CLEAR & SHIFT LOGS
     // ===============================================
+    window.discardLocalQueue = async function () {
+        if (!window.db) return;
+        var d = await window.getFromDB('deliveries');
+        var u = await window.getFromDB('unloads');
+        var l = await window.getFromDB('loads');
+        var total = d.length + u.length + l.length;
+
+        if (total === 0) {
+            return window.showToast("Pending Sync Queue is already empty.", true);
+        }
+
+        if (!confirm("⚠️ Discard " + total + " unsynced local item(s)?\n\nOnly do this if another team member already completed and synced these deliveries on their phone.")) return;
+
+        var txn = window.db.transaction(["deliveries", "unloads", "loads"], "readwrite");
+        txn.objectStore("deliveries").clear();
+        txn.objectStore("unloads").clear();
+        txn.objectStore("loads").clear();
+        txn.oncomplete = function () {
+            window.updateSyncCount();
+            window.calculateDashboardStats();
+            window.showToast("Pending local queue cleared.", true);
+
+            // If Handshake modal is currently open, refresh it
+            var modal = document.getElementById('modal-handshake');
+            if (modal && !modal.classList.contains('hidden')) {
+                window.openHandshakeModal();
+            }
+        };
+    };
+
     window.openHandshakeModal = async function () {
         var pinEl = document.getElementById('hs-pin');
         if (pinEl) pinEl.value = '';
         var modal = document.getElementById('modal-handshake');
+        var summaryEl = document.getElementById('hs-live-summary');
+        var pinSection = document.getElementById('hs-pin-section');
         if (modal) modal.classList.remove('hidden');
+        if (summaryEl) summaryEl.innerHTML = '<p class="text-center text-slate-400 font-bold py-4 animate-pulse">Checking shift & route status...</p>';
 
-        if (window.currentUser && window.currentUser.role.includes('DRIVER')) {
-            const todayStr = new Date().toISOString().split('T')[0];
-            const { data: activeTrip } = await window.supabase1.from('eod_log')
-                .select('id')
-                .gte('created_at', todayStr + 'T00:00:00')
-                .eq('status', 'Active')
-                .maybeSingle();
+        // 1. Check local IndexedDB for unsynced offline data
+        var d = window.db ? await window.getFromDB('deliveries') : [];
+        var u = window.db ? await window.getFromDB('unloads') : [];
+        var l = window.db ? await window.getFromDB('loads') : [];
+        var unsyncedCount = d.length + u.length + l.length;
 
-            if (activeTrip) {
-                await window.supabase1.from('eod_log')
-                    .update({ status: 'Pending Handover' })
-                    .eq('id', activeTrip.id);
+        // 2. Calculate Live Truck Tally & Pending Doors
+        var eodF = 0, eodE = 0, pendDoors = 0, totalDoors = 0;
+        for (var apt in window.allData) {
+            for (var blk in window.allData[apt]) {
+                var doors = window.allData[apt][blk];
+                var bId = apt + '_' + blk;
+                var lMatch = l.find(x => x.blockId === bId);
+                var uMatch = u.find(x => x.blockId === bId);
+
+                var effDelD = 0, effDelE = 0, effRepCol = 0, ordDSum = 0;
+                for (var k = 0; k < doors.length; k++) {
+                    var dr = doors[k];
+                    totalDoors++;
+                    ordDSum += dr.ordD;
+                    var dMatch = d.find(x => String(x.uniqueNo) === String(dr.uniqueNo));
+                    if (dMatch) {
+                        effDelD += (dMatch.actDVj || 0) + (dMatch.actDNvj || 0);
+                        effDelE += (dMatch.actEVj || 0) + (dMatch.actENvj || 0);
+                        effRepCol += (dMatch.repActVj || 0) + (dMatch.repActNvj || 0);
+                    } else if (dr.doorDone) {
+                        effDelD += (dr.actDVj || 0) + (dr.actDNvj || 0);
+                        effDelE += (dr.actEVj || 0) + (dr.actENvj || 0);
+                        effRepCol += (dr.replaceActVj || 0) + (dr.replaceActNvj || 0);
+                    } else {
+                        pendDoors++;
+                        effDelD += dr.ordD;
+                        effDelE += dr.ordE;
+                    }
+                }
+
+                if (lMatch) {
+                    eodF += lMatch.fullCount; eodE += lMatch.emptyCount;
+                } else if (doors[0].b2vDone) {
+                    eodF += (doors[0].b2vFulls || 0); eodE += (doors[0].b2vEmpties || 0);
+                } else {
+                    var actUnl = uMatch ? uMatch.fullCount : ordDSum;
+                    eodF += Math.max(0, actUnl - effDelD - effRepCol);
+                    eodE += (effDelE + effRepCol);
+                }
             }
+        }
+
+        // 3. Fetch server shift state (only set 'Pending Handover' if unsyncedCount === 0)
+        const token = localStorage.getItem('wd_session_token');
+        const todayStr = new Date().toISOString().split('T')[0];
+        const isDriver = !!(window.currentUser && window.currentUser.role && window.currentUser.role.includes('DRIVER'));
+        let activeShift = null;
+        let alreadyClosedTripId = null;
+        let recentShifts = [];
+
+        if (token && navigator.onLine) {
+            try {
+                const { data: res } = await window.supabase1.rpc('rpc_403_get_handshake_status', {
+                    p_session_token: token,
+                    p_today_str: todayStr,
+                    p_is_driver: isDriver,
+                    p_set_pending: (unsyncedCount === 0)
+                });
+                if (res && res.success) {
+                    activeShift = res.active_shift;
+                    alreadyClosedTripId = res.already_closed_trip_id;
+                    recentShifts = res.recent_shifts || [];
+                }
+            } catch (e) {}
+        }
+
+        var html = '';
+
+        // 4. Block PIN entry if unsynced items exist OR if shift is already closed
+        if (unsyncedCount > 0) {
+            if (pinSection) pinSection.classList.add('hidden');
+            html += `<div class="bg-rose-50 border border-rose-200 p-3.5 rounded-2xl text-rose-900 space-y-2">
+                <p class="font-black text-rose-700 uppercase tracking-wide">⚠️ ${unsyncedCount} Unsynced Offline Item(s)</p>
+                <p class="text-[11px] font-bold text-rose-600 leading-relaxed">You have saved entries on this phone that haven't been synced to the server yet.</p>
+                <div class="flex gap-2 pt-1">
+                    <button onclick="window.closeHandshakeModal(); window.syncData();" class="flex-1 bg-emerald-600 text-white font-black py-2.5 rounded-xl text-xs shadow">🔄 Sync Now</button>
+                    <button onclick="window.discardLocalQueue()" class="flex-1 bg-white text-rose-600 border border-rose-300 font-black py-2.5 rounded-xl text-[10px]">🗑️ Discard Local</button>
+                </div>
+            </div>`;
+        } else if (!activeShift && alreadyClosedTripId) {
+            if (pinSection) pinSection.classList.add('hidden');
+            html += `<div class="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl text-emerald-900 text-center space-y-1">
+                <span class="text-2xl block">✅</span>
+                <p class="font-black text-emerald-800 text-sm uppercase">Shift Already Closed</p>
+                <p class="text-[11px] font-bold text-emerald-600">You have already completed your handshake for Trip #${alreadyClosedTripId}.</p>
+            </div>`;
+        } else {
+            if (pinSection) pinSection.classList.remove('hidden');
+        }
+
+        // 5. Show Active Shift & Truck Tally Card
+        var shiftBadge = activeShift
+            ? `Trip #${activeShift.trip_id} &bull; Clocked In: ${new Date(activeShift.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+            : (alreadyClosedTripId ? `Trip #${alreadyClosedTripId} (Closed)` : 'No Open Shift Found');
+
+        html += `<div class="bg-slate-50 border border-slate-200 p-3 rounded-2xl space-y-2">
+            <div class="flex justify-between items-center border-b border-slate-200 pb-1.5">
+                <span class="text-[10px] font-black text-slate-500 uppercase">Closing Shift</span>
+                <span class="text-[10px] font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">${shiftBadge}</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-center pt-1">
+                <div class="bg-blue-50 p-2 rounded-xl border border-blue-100">
+                    <p class="text-[9px] font-black text-blue-500 uppercase">Fulls To Return</p>
+                    <p class="text-xl font-black text-blue-700">${eodF}</p>
+                </div>
+                <div class="bg-emerald-50 p-2 rounded-xl border border-emerald-100">
+                    <p class="text-[9px] font-black text-emerald-500 uppercase">Empties Collected</p>
+                    <p class="text-xl font-black text-emerald-700">${eodE}</p>
+                </div>
+            </div>
+            ${pendDoors > 0 ? `<p class="text-[10px] font-black text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-200 text-center">⚠️ ${pendDoors} of ${totalDoors} Doors Still Pending on Route</p>` : (totalDoors > 0 ? `<p class="text-[10px] font-black text-emerald-700 bg-emerald-50 p-1.5 rounded-lg text-center">✅ All ${totalDoors} Doors Completed</p>` : '')}
+        </div>`;
+
+        // 6. Recent Shifts Mini-List
+        if (recentShifts.length > 0) {
+            var sRows = recentShifts.map(s => {
+                var inTime = new Date(s.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+                var outTime = s.clock_out ? new Date(s.clock_out).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : 'Active';
+                var badgeCls = s.status === 'Completed' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800';
+                return `<div class="flex justify-between items-center text-[10px] font-bold bg-white p-2 rounded-lg border border-slate-100">
+                    <span>Trip #${s.trip_id} (${inTime} &rarr; ${outTime})</span>
+                    <span class="px-1.5 py-0.5 rounded font-black text-[9px] ${badgeCls}">${s.status}</span>
+                </div>`;
+            }).join('');
+            html += `<div class="bg-slate-50 border border-slate-200 p-2.5 rounded-2xl space-y-1.5">
+                <p class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Recent Attendance</p>
+                ${sRows}
+            </div>`;
+        }
+
+        if (summaryEl) summaryEl.innerHTML = html;
+    };
+
+    window.closeHandshakeModal = async function () {
+        var modal = document.getElementById('modal-handshake');
+        if (modal) modal.classList.add('hidden');
+
+        // Revert 'Pending Handover' back to 'Active' if Driver cancelled without submitting PIN
+        const token = localStorage.getItem('wd_session_token');
+        if (token && window.currentUser && window.currentUser.role && window.currentUser.role.includes('DRIVER')) {
+            const todayStr = new Date().toISOString().split('T')[0];
+            try {
+                await window.supabase1.rpc('rpc_403_cancel_handshake', {
+                    p_session_token: token,
+                    p_today_str: todayStr
+                });
+            } catch (e) {}
         }
     };
 
-    window.closeHandshakeModal = function () {
-        var modal = document.getElementById('modal-handshake');
-        if (modal) modal.classList.add('hidden');
-    };
-
     window.submitHandshake = async function () {
-        var btn = document.querySelector('#modal-handshake button.bg-emerald-600');
+        var btn = document.getElementById('btn-submit-handshake');
         var pin = document.getElementById('hs-pin').value.trim();
 
         if (pin === '') return window.showToast("Admin PIN is mandatory.", false);
+
+        const token = localStorage.getItem('wd_session_token');
+        if (!token || !window.currentUser) {
+            window.logout();
+            return window.showToast("Session missing. Please log in again.", false);
+        }
 
         if (btn) { btn.disabled = true; btn.innerText = 'VERIFYING...'; btn.classList.replace('bg-emerald-600', 'bg-slate-400'); }
         window.showLoader('Verifying Handshake...');
 
         try {
-            // 1. Verify Admin PIN (Must match precisely)
-            const { data: adminData, error: adminErr } = await window.supabase1
-                .from('users')
-                .select('username, pin_expiry')
-                .eq('pin', pin)
-                .not('pin', 'is', null)
-                .maybeSingle();
+            const todayStr = new Date().toISOString().split('T')[0];
 
-            if (!adminData || adminErr) throw new Error("Invalid PIN. Ensure the Admin has generated a new PIN.");
+            const { data: res, error } = await window.supabase1.rpc('rpc_403_submit_handshake', {
+                p_session_token: token,
+                p_pin: pin,
+                p_today_str: todayStr,
+                p_role: window.currentUser.role || ''
+            });
 
-            // 2. Security Check: Has the 60-minute window closed?
-            if (new Date() > new Date(adminData.pin_expiry)) {
-                throw new Error("This PIN has expired. Please ask the Admin to generate a new one.");
+            if (error) throw error;
+            if (!res || !res.success) {
+                throw new Error(res?.error || "Handshake verification failed.");
             }
 
-            // 3. Find the active personal shift for this specific user
-            let activeShiftId = null;
-            const { data: activeShifts } = await window.supabase1
-                .from('shift_log')
-                .select('id')
-                .eq('mail_id', window.currentUser.username)
-                .eq('status', 'Active')
-                .order('created_at', { ascending: true })
-                .limit(1);
-
-            if (activeShifts && activeShifts.length > 0) {
-                activeShiftId = activeShifts[0].id;
-            } else {
-                // Auto-heal logic: If a helper was never officially clocked in, find today's active trip and clock them out of it
-                const todayStr = new Date().toISOString().split('T')[0];
-                const { data: eodLogs } = await window.supabase1.from('eod_log')
-                    .select('id')
-                    .gte('created_at', todayStr + 'T00:00:00')
-                    .order('created_at', { ascending: false }).limit(1);
-
-                if (!eodLogs || eodLogs.length === 0) throw new Error("No active trip found to clock out of.");
-
-                const { data: newShift, error: insErr } = await window.supabase1.from('shift_log').insert([{
-                    trip_id: eodLogs[0].id,
-                    mail_id: window.currentUser.username,
-                    role: window.currentUser.role,
-                    status: 'Active'
-                }]).select('id').single();
-
-                if (insErr) throw insErr;
-                activeShiftId = newShift.id;
-            }
-
-            // 4. Mark the individual shift_log as Completed (DO NOT touch eod_log here)
-            const { error: updateErr } = await window.supabase1
-                .from('shift_log')
-                .update({
-                    status: 'Completed',
-                    clock_out: new Date().toISOString()
-                })
-                .eq('id', activeShiftId);
-
-            if (updateErr) throw updateErr;
+            // Clear cached route data so dashboard resets cleanly after shift close
+            localStorage.removeItem('wd_pending_data');
+            localStorage.removeItem('wd_all_data');
+            localStorage.removeItem('wd_server_summary');
+            localStorage.setItem('wd_last_sync_ts', 'Shift Closed');
+            window.pendingData = {};
+            window.allData = {};
+            window.serverSummary = null;
 
             window.hideLoader();
+            var modal = document.getElementById('modal-handshake');
+            if (modal) modal.classList.add('hidden');
             window.showToast("Shift Closed! You are clocked out.", true);
-            window.closeHandshakeModal();
 
-            // Reload the app to clear out the shift from their local view
-            setTimeout(function () { window.location.reload(true); }, 2000);
+            setTimeout(function () { window.location.reload(true); }, 1500);
 
         } catch (err) {
             window.hideLoader();
             window.showToast(err.message, false);
         } finally {
             if (btn) { btn.disabled = false; btn.innerText = 'CONFIRM HANDOVER'; btn.classList.replace('bg-slate-400', 'bg-emerald-600'); }
+        }
+    };
+
+    // ===============================================
+    // MY SHIFTS / ATTENDANCE HISTORY VIEW
+    // ===============================================
+    window.openShiftHistoryView = function () {
+        window.switchView('view-shifts');
+        var startInput = document.getElementById('shift-start-date');
+        var endInput = document.getElementById('shift-end-date');
+        var today = new Date();
+        var firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+
+        if (startInput && !startInput.value) startInput.value = firstDay.toISOString().split('T')[0];
+        if (endInput && !endInput.value) endInput.value = today.toISOString().split('T')[0];
+
+        window.loadShiftHistory();
+    };
+
+    window.loadShiftHistory = async function () {
+        var start = document.getElementById('shift-start-date').value;
+        var end = document.getElementById('shift-end-date').value;
+        var container = document.getElementById('shift-list-container');
+        var banner = document.getElementById('shift-summary-banner');
+
+        if (!start || !end) return window.showToast("Please select From and To dates.", false);
+
+        const token = localStorage.getItem('wd_session_token');
+        if (!token) { window.logout(); return; }
+
+        window.showLoader('Loading Attendance...');
+        container.innerHTML = '';
+
+        try {
+            const { data: res, error } = await window.supabase1.rpc('rpc_404_get_shift_history', {
+                p_session_token: token,
+                p_start_date: start,
+                p_end_date: end
+            });
+
+            window.hideLoader();
+            if (error) throw error;
+            if (!res || !res.success) {
+                if (res && res.error === 'INVALID_SESSION') { window.logout(); return; }
+                throw new Error(res?.error || "Failed to load shift history.");
+            }
+
+            var shifts = res.data || [];
+            var completedCount = shifts.filter(s => s.status === 'Completed').length;
+            var activeCount = shifts.filter(s => s.status !== 'Completed').length;
+
+            if (banner) {
+                banner.classList.remove('hidden');
+                banner.innerHTML = `<div class="bg-emerald-700 text-white p-4 rounded-2xl shadow flex justify-around text-center">
+                    <div><p class="text-[10px] font-bold text-emerald-200 uppercase">Total Shifts</p><p class="text-2xl font-black">${shifts.length}</p></div>
+                    <div class="border-l border-emerald-600 pl-6"><p class="text-[10px] font-bold text-emerald-200 uppercase">Completed</p><p class="text-2xl font-black">${completedCount}</p></div>
+                    <div class="border-l border-emerald-600 pl-6"><p class="text-[10px] font-bold text-amber-200 uppercase">Open / Active</p><p class="text-2xl font-black text-amber-300">${activeCount}</p></div>
+                </div>`;
+            }
+
+            if (shifts.length === 0) {
+                container.innerHTML = '<div class="text-center py-10"><span class="text-4xl">📭</span><p class="text-sm font-bold text-slate-500 mt-3">No shifts found for this date range.</p></div>';
+                return;
+            }
+
+            container.innerHTML = shifts.map(s => {
+                var cIn = new Date(s.created_at);
+                var cOut = s.clock_out ? new Date(s.clock_out) : null;
+                var dateStr = cIn.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+                var inStr = cIn.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+                var outStr = cOut ? cOut.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : 'Still Active';
+
+                var durStr = 'In Progress';
+                if (cOut) {
+                    var diffMins = Math.max(1, Math.round((cOut - cIn) / 60000));
+                    var hrs = Math.floor(diffMins / 60);
+                    var mins = diffMins % 60;
+                    durStr = (hrs > 0 ? hrs + 'h ' : '') + mins + 'm';
+                }
+
+                var badge = s.status === 'Completed'
+                    ? '<span class="text-[9px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-1 rounded font-black uppercase">Completed</span>'
+                    : '<span class="text-[9px] bg-amber-50 text-amber-700 border border-amber-200 px-2 py-1 rounded font-black uppercase">Active Shift</span>';
+
+                return `<div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
+                    <div class="flex justify-between items-center border-b border-slate-100 pb-2 mb-2">
+                        <div>
+                            <span class="font-black text-slate-800 text-sm block">${dateStr}</span>
+                            <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Trip #${s.trip_id} &bull; ${s.role || 'STAFF'}</span>
+                        </div>
+                        ${badge}
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 text-[10px] bg-slate-50 p-2.5 rounded-xl font-bold border border-slate-100 text-center">
+                        <div><span class="text-slate-400 block uppercase text-[8px]">Clock In</span><span class="text-slate-800 font-black">${inStr}</span></div>
+                        <div class="border-x border-slate-200"><span class="text-slate-400 block uppercase text-[8px]">Clock Out</span><span class="text-slate-800 font-black">${outStr}</span></div>
+                        <div><span class="text-slate-400 block uppercase text-[8px]">Duration</span><span class="text-emerald-700 font-black">${durStr}</span></div>
+                    </div>
+                </div>`;
+            }).join('');
+
+        } catch (err) {
+            window.hideLoader();
+            container.innerHTML = '<p class="text-center text-red-500 font-bold p-4">Server Error: ' + err.message + '</p>';
         }
     };
 

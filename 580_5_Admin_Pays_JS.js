@@ -64,6 +64,9 @@ window.togglePaysHeader = function() {
 };
 
 window.loadPaysData = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var startEl = document.getElementById('pays-start');
   var endEl = document.getElementById('pays-end');
   var targetCpnEl = document.getElementById('target-pays-cpn');
@@ -74,7 +77,6 @@ window.loadPaysData = async function () {
 
   if (!start || !end) return alert("Please select both start and end dates.");
 
-  // SMART DATE AUTO-CORRECTION
   var dStart = new Date(start);
   var dEnd = new Date(end);
   var diffDays = Math.ceil((dEnd.getTime() - dStart.getTime()) / (1000 * 60 * 60 * 24));
@@ -98,13 +100,21 @@ window.loadPaysData = async function () {
   window.paysDisplayCount = 50;
 
   try {
-    let query = window.supabase1.from('pays').select('*').gte('payment_date', start).lte('payment_date', end);
-    if (targetCpn) { query = query.eq('cpn_no', targetCpn); }
-    
-    const { data, error } = await query;
+    const { data: res, error } = await window.supabase1.rpc('rpc_580_5_get_pays_history', {
+      p_session_token: token,
+      p_start_date: start,
+      p_end_date: end,
+      p_target_cpn: targetCpn
+    });
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to fetch payment history.");
+    }
 
-    if (!data || data.length === 0) {
+    const data = res.data || [];
+
+    if (data.length === 0) {
        window.stopPaysTimer('Fetched', false);
        tb.innerHTML = "<tr><td colspan='7' class='px-6 py-12 text-center font-bold text-slate-400 dark:text-slate-500 text-xl'>No payments found for this criteria.</td></tr>";
        document.getElementById('rep-pays-amt').innerText = "₹0"; 

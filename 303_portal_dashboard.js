@@ -33,15 +33,33 @@ async function refreshCustomerSessionData(cpn) {
   if (!activeUserSession.rowCache) activeUserSession.rowCache = { ord: null, out: null, db: null };
 
   try {
-    // 1. Fetch Existing Order from Supabase 'orders' table
-    const { data: orderData, error: orderError } = await supabase1
-      .from('orders')
-      .select('*')
-      .eq('cpn_no', cpn)
-      .maybeSingle();
+    const sessionToken = localStorage.getItem('wowdrops_session_token');
+    if (!sessionToken) throw new Error("SESSION_EXPIRED");
 
-    if (orderError) throw new Error("Failed to fetch order data: " + orderError.message);
+    // 0. Verify live session & check INACTIVE status (also renews expires_at)
+    if (typeof verifyCustomerSession === 'function') {
+        const isValid = await verifyCustomerSession();
+        if (!isValid) return;
+    }
+    if (typeof startCustomerSessionHeartbeat === 'function') {
+        startCustomerSessionHeartbeat();
+    }
 
+    // --- NEW: ONE SINGLE RPC CALL INSTEAD OF 4 DB QUERIES ---
+    const { data: result, error } = await supabase1.rpc('rpc_303_get_dashboard', {
+        p_session_token: sessionToken
+    });
+
+    if (error) throw error;
+    if (!result.success) throw new Error(result.error);
+
+    // Extract the bundled data
+    const orderData = result.order && result.order.unique_no ? result.order : null;
+    const outstandingData = result.outstanding;
+    const custData = result.customer;
+    activeUserSession.supplyConfig = result.supply_config;
+
+    // 1. Map Order Data
     activeUserSession.uniqueNo = orderData ? orderData.unique_no : null;
     activeUserSession.existingOrdD = orderData ? (orderData.ord_d || 0) : 1;
     activeUserSession.existingOrdE = orderData ? (orderData.ord_e || 0) : 1;
@@ -53,18 +71,13 @@ async function refreshCustomerSessionData(cpn) {
     activeUserSession.replaceReason = orderData ? (orderData.replace_reason || "") : "";
 
     if (orderData && orderData.order_date) {
-      try {
-        activeUserSession.ordDate = new Date(orderData.order_date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-      } catch(e) {
-        activeUserSession.ordDate = orderData.order_date;
-      }
+      try { activeUserSession.ordDate = new Date(orderData.order_date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } 
+      catch(e) { activeUserSession.ordDate = orderData.order_date; }
     } else {
       activeUserSession.ordDate = null;
     }
 
-    // Fetch Supply Configuration from 'setup' table
-    activeUserSession.supplyConfig = await getSupabaseSupplyConfig();
-
+    // Unblock the submit button
     var submitBtn = document.getElementById('btn-submit-order');
     submitBtn.disabled = false;
     submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
@@ -73,22 +86,10 @@ async function refreshCustomerSessionData(cpn) {
     renderOrderWidget();
     await sleep(400);
 
-    // 2. Fetch Customer Outstanding, Master details, and Can Balances
-    const { data: outstandingData } = await supabase1
-      .from('v_customer_outstanding')
-      .select('*')
-      .eq('cpn_no', cpn)
-      .maybeSingle();
-
-    // ADDED: apartment, block, door, poc1, con1 to the select query
-    const { data: custData } = await supabase1
-      .from('ac_customers')
-      .select('can_deposit, maximum_ord_d, maximum_ord_e, final_status, mail_id, con2, default_rate, apartment, block, door, poc1, con1, overdue_waiver, waiver_request, waiver_date, payment_remark')
-      .eq('cpn_no', cpn)
-      .maybeSingle();
-
+    // 2. Map Customer Status check
     if (custData && String(custData.final_status).trim().toUpperCase() === 'INACTIVE') {
         localStorage.removeItem('wowdrops_customer_session');
+        localStorage.removeItem('wowdrops_session_token');
         activeUserSession = null;
         switchView('view-login');
         var loginErr = document.getElementById('login-err');
@@ -97,27 +98,27 @@ async function refreshCustomerSessionData(cpn) {
         return; 
     }
 
-    // Populate Ledger details directly matching v_customer_outstanding view columns
+    // 3. Map Outstanding / Master Data
     activeUserSession.outstanding = outstandingData ? (Number(outstandingData.current_balance) || 0) : 0;
     activeUserSession.currentMon = outstandingData ? (Number(outstandingData.current_month_pending) || 0) : 0;
     activeUserSession.lastMon = outstandingData ? (Number(outstandingData.m1_pending) || 0) : 0;
     activeUserSession.older = outstandingData ? ((Number(outstandingData.m2_pending) || 0) + (Number(outstandingData.old_pending) || 0)) : 0;
+    activeUserSession.cansWithCustomer = outstandingData ? (Number(outstandingData.cans) || 0) : 0;
 
-    activeUserSession.cansWithCustomer = (Number(outstandingData.cans) || 0);
     activeUserSession.advance = custData ? (Number(custData.can_deposit) || 0) : 0;
     activeUserSession.maxClientD = custData && custData.maximum_ord_d !== null ? Number(custData.maximum_ord_d) : 9999;
     activeUserSession.maxClientE = custData && custData.maximum_ord_e !== null ? Number(custData.maximum_ord_e) : 9999;
     activeUserSession.email = custData ? (custData.mail_id || "") : "";
     activeUserSession.whatsapp = custData ? (custData.con2 || "") : "";
     activeUserSession.defaultRate = custData ? (Number(custData.default_rate) || 0) : 0;
-
-    // OVERDUE & WAIVER DATA
+    
+    // Overdue Waivers
     activeUserSession.overdueWaiver = custData ? (custData.overdue_waiver === true || String(custData.overdue_waiver).toUpperCase() === 'TRUE') : false;
     activeUserSession.waiverRequest = custData ? (custData.waiver_request === true || String(custData.waiver_request).toUpperCase() === 'TRUE') : false;
     activeUserSession.waiverDate = custData && custData.waiver_date !== null ? Number(custData.waiver_date) : 15;
     activeUserSession.paymentRemark = custData ? (custData.payment_remark || "") : "";
 
-    // ADDED: Silent sync for missing master data fields
+    // Sync Master Data
     if (custData) {
       activeUserSession.apartment = custData.apartment || '';
       activeUserSession.block = custData.block || '';
@@ -130,12 +131,26 @@ async function refreshCustomerSessionData(cpn) {
 
     document.getElementById('dash-skel').classList.add('hidden');
     renderFinancialWidget();
+
+    // --- NEW: Fetch the activity data instantly on load ---
+    if (typeof fetchDashboardActivity === 'function') {
+        fetchDashboardActivity();
+    }
     
+
     if (typeof checkEmailCollection === "function") checkEmailCollection();
     if (typeof checkPushBlockedBanner === "function") checkPushBlockedBanner();
 
   } catch (error) {
     console.error("Dashboard failed to load securely:", error);
+    
+    // NEW: Handle missing or expired session tokens gracefully
+    if (error.message === 'SESSION_EXPIRED') {
+        alert("Your secure session has expired. Please log in again.");
+        if (typeof logoutCustomer === 'function') logoutCustomer();
+        return;
+    }
+
     alert("Failed to connect to the server. Please check your internet or try refreshing.");
     
     var skel = document.getElementById('dash-skel');
@@ -150,67 +165,11 @@ async function refreshCustomerSessionData(cpn) {
   }
 }
 
-// Helper to fetch global supply limits from Supabase 'setup' table
-async function getSupabaseSupplyConfig() {
-  try {
-    const { data, error } = await supabase1
-      .from('setup')
-      .select('key, value')
-      .in('key', ['per day can count', 'lookup restrict can qty', 'minimum entry qty', 'per day onoff']);
-
-    if (error || !data) return { isOn: false, isSoldOut: false, limitActive: false, globalMax: 9999 };
-
-    let configMap = {};
-    data.forEach(row => { configMap[row.key] = row.value; });
-
-    var perDayCount = Number(configMap['per day can count']) || 210;
-    var restrictQty = Number(configMap['lookup restrict can qty']) || 25;
-    var minEntryQty = Number(configMap['minimum entry qty']) || 1;
-    
-    // Check if the master switch is ON or TRUE
-    var onOffValue = String(configMap['per day onoff'] || "").trim().toUpperCase();
-    var isOn = (onOffValue === 'ON' || onOffValue === 'TRUE');
-
-    const { data: allOrders } = await supabase1
-      .from('orders')
-      .select('ord_d, pending_qty');
-
-    let totalFreshCans = 0;
-    if (allOrders) {
-      allOrders.forEach(ord => {
-        let ordD = Number(ord.ord_d) || 0;
-        let pendQty = Number(ord.pending_qty) || 0;
-        let freshImpact = Math.max(0, ordD - pendQty);
-        totalFreshCans += freshImpact;
-      });
-    }
-
-    var remainingStock = perDayCount - totalFreshCans;
-    var isSoldOut = remainingStock <= 0;
-    var limitActive = remainingStock > 0 && remainingStock <= restrictQty;
-    var currentGlobalMax = 9999;
-
-    if (isOn) {
-      if (isSoldOut) currentGlobalMax = 0;
-      else if (limitActive) currentGlobalMax = Math.min(minEntryQty, remainingStock);
-    }
-
-    return { 
-      isOn: isOn, 
-      isSoldOut: isSoldOut, 
-      limitActive: limitActive, 
-      globalMax: currentGlobalMax 
-    };
-  } catch (e) {
-    return { isOn: false, isSoldOut: false, limitActive: false, globalMax: 9999 };
-  }
-}
-
 function renderOrderWidget() {
   var poDetails = document.getElementById('po-details');
   var poEmpty = document.getElementById('po-empty-msg');
   var pendingBanner = document.getElementById('pending-alert-banner');
-  
+
   if (activeUserSession.status === "PENDING") {
     pendingBanner.classList.remove('hidden');
   } else {
@@ -221,7 +180,7 @@ function renderOrderWidget() {
   var badgeText = document.getElementById('replacement-badge-text');
   var rQty = (window.pendingReplaceQty != null) ? window.pendingReplaceQty : (activeUserSession.replaceQty || 0);
   var rReason = (window.pendingReplaceReason != null) ? window.pendingReplaceReason : (activeUserSession.replaceReason || "");
-  
+
   if (rQty > 0) {
     badgeText.innerText = "📦 Includes " + rQty + " Free Replacement (" + rReason + ")";
     badge.classList.remove('hidden');
@@ -298,26 +257,30 @@ function renderFinancialWidget() {
   var isPaymentBlocked = blockedByOlder || blockedByLastMonth;
 
   if (isPaymentBlocked) {
-    baseMaxD = 0; 
+    baseMaxD = 0;
     baseMaxE = 0;
-    
+
     var blockMsg = (activeUserSession.paymentRemark ? activeUserSession.paymentRemark + ". " : "") + "Ordering is disabled due to pending dues. Please clear your outstanding balance.";
-    
+
     var supplyBanner = document.getElementById('supply-limit-banner');
     supplyBanner.classList.remove('hidden');
     supplyBanner.innerHTML = "<div class='bg-rose-50 text-rose-800 p-3 rounded-xl text-xs font-bold border border-rose-200 flex items-start space-x-2 shadow-sm'><svg class='w-5 h-5 text-rose-500 shrink-0 mt-0.5' fill='none' stroke='currentColor' viewBox='0 0 24 24'><path stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z'></path></svg><span>" + blockMsg + "</span></div>";
-    
+
     var submitBtn = document.getElementById('btn-submit-order');
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.classList.add('opacity-50', 'cursor-not-allowed');
     }
   }
-  // --- 5-DAY WARNING MODAL LOGIC ---
+  // --- 5-DAY DYNAMIC WARNING MODAL LOGIC ---
+  var warningDaysLimit = (activeUserSession.supplyConfig && activeUserSession.supplyConfig.waiver_warning_days !== undefined)
+    ? Number(activeUserSession.supplyConfig.waiver_warning_days)
+    : 10;
+
   if (!isPaymentBlocked && activeUserSession.lastMon > 0 && !activeUserSession.waiverRequest) {
     var daysUntilWaiver = activeUserSession.waiverDate - currentDay;
-    
-    if (daysUntilWaiver > 0 && daysUntilWaiver <= 5) {
+
+    if (daysUntilWaiver > 0 && daysUntilWaiver <= warningDaysLimit) {
       document.getElementById('waiver-warning-days').innerText = daysUntilWaiver;
       var warningModal = document.getElementById('waiver-warning-modal');
       warningModal.classList.remove('hidden');
@@ -335,7 +298,7 @@ function renderFinancialWidget() {
     activeLimitD = globalLimit;
     window.limitReasonD = conf.isSoldOut ? "We are completely sold out of Cans for today. Maximum allowed is" : "Due to high demand, Cans are currently restricted to a maximum of";
   }
-  
+
   // FIX 1: Only allow existing orders to bypass the 0 limit. New orders strictly use activeLimitD.
   var safeExistingD = activeUserSession.hasExistingOrder ? (activeUserSession.existingOrdD || 0) : 0;
   window.currentMaxOrdD = Math.max(activeLimitD, safeExistingD);
@@ -346,7 +309,7 @@ function renderFinancialWidget() {
     activeLimitE = globalLimit;
     window.limitReasonE = conf.isSoldOut ? "Daily capacity reached. Empties return is currently restricted to" : "Due to high demand, Empties are currently restricted to a maximum of";
   }
-  
+
   var safeExistingE = activeUserSession.hasExistingOrder ? (activeUserSession.existingOrdE || 0) : 0;
   window.currentMaxOrdE = Math.max(activeLimitE, safeExistingE);
 
@@ -405,7 +368,7 @@ function cancelEditMode() {
   window.pendingReplaceQty = null;
   window.pendingReplaceReason = null;
   toggleOrderEditMode(false);
-  renderOrderWidget(); 
+  renderOrderWidget();
 }
 
 function openCancelModal() {
@@ -455,25 +418,30 @@ async function executeCancelOrder() {
   btn.disabled = true;
 
   try {
-    const { error } = await supabase1
-      .from('orders')
-      .delete()
-      .eq('cpn_no', activeUserSession.cpn);
+    const sessionToken = localStorage.getItem('wowdrops_session_token');
+    
+    // --- NEW: SECURE RPC CANCELLATION ---
+    const { data: result, error } = await supabase1.rpc('rpc_303_cancel_order', {
+        p_session_token: sessionToken
+    });
+
+    if (error) throw error;
+    if (!result.success) throw new Error(result.error);
 
     closeCancelModal();
-    btn.innerHTML = 'Confirm & Cancel'; 
+    btn.innerHTML = 'Confirm & Cancel';
     btn.disabled = false;
 
     if (error) throw error;
 
     var msgEl = document.getElementById('order-msg');
     if (msgEl) {
-        msgEl.innerText = "Order Cancelled Successfully.";
-        msgEl.className = "text-center text-sm font-black text-red-600 mt-3 p-2 bg-red-50 border border-red-200 rounded-lg fade-in";
-        msgEl.classList.remove('hidden');
-        setTimeout(() => msgEl.classList.add('hidden'), 5000);
+      msgEl.innerText = "Order Cancelled Successfully.";
+      msgEl.className = "text-center text-sm font-black text-red-600 mt-3 p-2 bg-red-50 border border-red-200 rounded-lg fade-in";
+      msgEl.classList.remove('hidden');
+      setTimeout(() => msgEl.classList.add('hidden'), 5000);
     }
-    
+
     if (activeUserSession) {
       activeUserSession.hasExistingOrder = false;
       activeUserSession.replaceQty = 0;
@@ -488,17 +456,17 @@ async function executeCancelOrder() {
       badge.classList.add('hidden');
       badge.classList.remove('flex');
     }
-    
+
     var poDetails = document.getElementById('po-details');
     var poEmpty = document.getElementById('po-empty-msg');
-    
+
     if (poDetails) poDetails.classList.add('hidden');
     if (poEmpty) poEmpty.classList.remove('hidden');
-    
+
     var poDate = document.getElementById('po-date');
     if (poDate) poDate.innerText = "--";
-    
-    toggleOrderEditMode(true); 
+
+    toggleOrderEditMode(true);
 
   } catch (err) {
     closeCancelModal();
@@ -546,10 +514,10 @@ function quickAddCans(qty) {
 async function processOrderSubmission() {
   var dVal = parseInt(document.getElementById('input-ord-d').value) || 0;
   var eVal = parseInt(document.getElementById('input-ord-e').value) || 0;
-  
+
   var rQty = (window.pendingReplaceQty != null) ? window.pendingReplaceQty : ((activeUserSession.hasExistingOrder) ? (activeUserSession.replaceQty || 0) : 0);
   var rReason = (window.pendingReplaceReason != null) ? window.pendingReplaceReason : ((activeUserSession.hasExistingOrder) ? (activeUserSession.replaceReason || "") : "");
-  
+
   var msgEl = document.getElementById('order-msg');
 
   if (window.currentMaxOrdD !== null && dVal > window.currentMaxOrdD) { return showError(msgEl, window.limitReasonD + " " + window.currentMaxOrdD + " Can(s)."); }
@@ -562,13 +530,12 @@ async function processOrderSubmission() {
     var currentDay = new Date().getDate();
     var blockedByOlder = (activeUserSession.older > 0) && !activeUserSession.overdueWaiver;
     var blockedByLastMonth = (activeUserSession.lastMon > 0) && !activeUserSession.waiverRequest && (currentDay >= activeUserSession.waiverDate);
-    
-    if (blockedByOlder || blockedByLastMonth) {
-    var alertMsg = (activeUserSession.paymentRemark ? activeUserSession.paymentRemark + ". " : "") + "Pending dues must be cleared.";
-    alert("Ordering blocked: " + alertMsg);
-    return;
-  }
 
+    if (blockedByOlder || blockedByLastMonth) {
+      var alertMsg = (activeUserSession.paymentRemark ? activeUserSession.paymentRemark + ". " : "") + "Pending dues must be cleared.";
+      alert("Ordering blocked: " + alertMsg);
+      return;
+    }
     var dVal = parseInt(document.getElementById('input-ord-d').value) || 0;
     // HARD STOP END
 
@@ -600,7 +567,7 @@ async function processOrderSubmission() {
     // Date.now().toString(36) converts 1731251345123 into a short, highly unique alphanumeric string (e.g. m3k9z8x)
     // Create a new Date object
     let now = new Date();
-    
+
     // Extract parts and pad with leading zeroes (e.g., '0' -> '09')
     let yyyy = now.getFullYear();
     let mm = String(now.getMonth() + 1).padStart(2, '0'); // Months are 0-indexed
@@ -612,7 +579,7 @@ async function processOrderSubmission() {
 
     // Result: ORD-CPN0282-20261110205845123 (Year-Month-Day-Hour-Min-Sec-Ms)
     let freshOrderId = "ORD-" + activeUserSession.cpn + "-" + yyyy + mm + dd + hh + min + ss + ms;
-    
+
     // Only use the existing ID if they are modifying an active order from today.
     // Otherwise, use the fresh ID to prevent duplicate key errors in the database.
     if (activeUserSession.hasExistingOrder && activeUserSession.uniqueNo) {
@@ -622,19 +589,32 @@ async function processOrderSubmission() {
       activeUserSession.uniqueNo = freshOrderId; // Update the session with the new ID
     }
 
-    // UPSERT: Automatically inserts if cpn_no is new, or updates if cpn_no already exists
-    const { error } = await supabase1
-      .from('orders')
-      .upsert(payload, { onConflict: 'cpn_no' });
+    // Fetch the secure token
+    const sessionToken = localStorage.getItem('wowdrops_session_token');
+    if (!sessionToken) throw new Error("SESSION_EXPIRED: Please log in again.");
+
+    // --- NEW: ZERO TRUST RPC ---
+    // We no longer send prices, rates, or personal details. The server calculates it all.
+    const { data: result, error } = await supabase1.rpc('rpc_303_place_order', {
+      p_session_token: sessionToken,
+      p_ord_d: dVal,
+      p_ord_e: eVal,
+      p_replace_qty: rQty,
+      p_replace_reason: rReason
+    });
 
     if (error) throw error;
+
+    if (!result.success && result.error === 'SESSION_EXPIRED') {
+      throw new Error("SESSION_EXPIRED: Your session has expired. Please log in again.");
+    }
 
     var btn = document.getElementById('btn-submit-order');
     btn.disabled = false;
     btn.style.opacity = '1.0';
     btn.innerHTML = 'Submit Request';
     btn.classList.remove('ring-2', 'ring-rose-400', 'ring-offset-2');
-    
+
     window.pendingReplaceQty = null;
     window.pendingReplaceReason = null;
 
@@ -649,9 +629,9 @@ async function processOrderSubmission() {
     activeUserSession.replaceQty = rQty;
     activeUserSession.replaceReason = rReason;
     activeUserSession.ordDate = "Just now";
-    
+
     localStorage.setItem('wowdrops_customer_session', JSON.stringify(activeUserSession));
-    
+
     var poDetails = document.getElementById('po-details');
     var poEmpty = document.getElementById('po-empty-msg');
 
@@ -676,6 +656,12 @@ async function processOrderSubmission() {
 
   } catch (err) {
     toggleButtonState('btn-submit-order', false, 'Submit Request');
+    // NEW: Catch expired sessions and kick them out securely
+    if (err.message && err.message.includes('SESSION_EXPIRED')) {
+      alert("Session expired for security. Please log in again.");
+      if (typeof logoutCustomer === 'function') logoutCustomer();
+      return;
+    }
     // Check if the error came from our new database trigger
     if (err.message && err.message.includes('DAILY_LIMIT_REACHED')) {
       // Clean up the Supabase error text to just show our custom message
@@ -690,13 +676,13 @@ async function processOrderSubmission() {
 function openReplacementModal() {
   var sessionQty = (activeUserSession && activeUserSession.replaceQty) ? activeUserSession.replaceQty : 0;
   var sessionReason = (activeUserSession && activeUserSession.replaceReason) ? activeUserSession.replaceReason : "";
-  
+
   var rQty = (window.pendingReplaceQty != null) ? window.pendingReplaceQty : sessionQty;
   var rReason = (window.pendingReplaceReason != null) ? window.pendingReplaceReason : sessionReason;
-  
+
   document.getElementById('input-replace-qty').value = rQty;
   document.getElementById('input-replace-reason').value = rReason;
-  
+
   var modal = document.getElementById('replacement-modal');
   modal.classList.remove('hidden');
   modal.classList.add('flex');
@@ -712,17 +698,17 @@ function adjustReplacementValue(step) {
   var field = document.getElementById('input-replace-qty');
   var currentVal = parseInt(field.value) || 0;
   var newVal = Math.max(0, currentVal + step);
-  
+
   var maxAllowed = (activeUserSession && activeUserSession.maxClientD !== undefined && activeUserSession.maxClientD !== null) ? activeUserSession.maxClientD : 9999;
   if (newVal > maxAllowed) newVal = maxAllowed;
-  
+
   field.value = newVal;
 }
 
 function saveReplacementToOrder() {
   var rQty = parseInt(document.getElementById('input-replace-qty').value) || 0;
   var rReason = document.getElementById('input-replace-reason').value;
-  
+
   if (rQty > 0 && rReason === "") {
     alert("Please select a reason for the replacement.");
     return;
@@ -730,15 +716,15 @@ function saveReplacementToOrder() {
 
   var maxAllowed = (activeUserSession && activeUserSession.maxClientD !== undefined && activeUserSession.maxClientD !== null) ? activeUserSession.maxClientD : 9999;
   if (rQty > maxAllowed) {
-     alert("You cannot replace more than your allowed personal limit of " + maxAllowed + " cans.");
-     return;
+    alert("You cannot replace more than your allowed personal limit of " + maxAllowed + " cans.");
+    return;
   }
-  
+
   window.pendingReplaceQty = rQty;
   window.pendingReplaceReason = rReason;
-  
+
   closeReplacementModal();
-  
+
   var badge = document.getElementById('replacement-badge');
   var badgeText = document.getElementById('replacement-badge-text');
 

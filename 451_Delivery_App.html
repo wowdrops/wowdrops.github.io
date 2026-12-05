@@ -3,7 +3,8 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, maximum-scale=1, user-scalable=0">
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1, shrink-to-fit=no, maximum-scale=1, user-scalable=0">
   <title>WOWDROPS - Delivery Portal</title>
 
   <link rel="icon" type="image/x-icon" href="wowLogo_delivery.jpg">
@@ -11,12 +12,12 @@
 
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-  
+
   <!-- NEW: Supabase SDK -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  
+
   <!-- NEW: Link local CSS instead of GAS include -->
-  <link rel="stylesheet" href="491_Del_CSS.css?v=1794385993">
+  <link rel="stylesheet" href="491_Del_CSS.css?v=1796436728">
 </head>
 
 <body class="bg-slate-100 text-slate-800 font-sans antialiased selection:bg-emerald-200">
@@ -56,7 +57,8 @@
 
   <div class="max-w-md mx-auto min-h-screen bg-slate-50 relative pb-20 shadow-xl">
 
-<header id="main-header" class="hidden text-white p-4 shadow-md sticky top-0 z-40 backdrop-blur-md" style="background-color: rgba(41, 37, 36, 0.8);">
+    <header id="main-header" class="hidden text-white p-4 shadow-md sticky top-0 z-40 backdrop-blur-md"
+      style="background-color: rgba(41, 37, 36, 0.8);">
 
 
       <div class="flex justify-between items-center relative">
@@ -67,7 +69,7 @@
           </a>
           <div>
             <h1 class="font-black tracking-tight text-xl leading-none">WOWDROPS <span
-                class="font-medium text-emerald-200 text-sm">DELIVERYY</span></h1>
+                class="font-medium text-emerald-200 text-sm">DELIVERY</span></h1>
             <p id="driver-name-display" class="text-[10px] text-emerald-100 font-bold uppercase tracking-widest mt-0.5">
             </p>
           </div>
@@ -88,6 +90,8 @@
               Home Dashboard</button>
             <button id="menu-report-driver" onclick="window.openDriverReport()" class="hidden w-full text-left px-5 py-3 text-sm font-bold hover:bg-slate-50 border-b border-slate-50 flex items-center gap-3 text-indigo-600">🚚 
               Driver Route Report</button>
+            <button id="menu-report-delivery" onclick="window.openDeliveryReport()" class="hidden w-full text-left px-5 py-3 text-sm font-bold hover:bg-slate-50 border-b border-slate-50 flex items-center gap-3 text-emerald-600">📦 
+              Delivery Route Report</button>
             <button onclick="window.openLiveRouteMasterReport()"
               class="w-full text-left px-5 py-3 text-sm font-bold hover:bg-slate-50 border-b border-slate-50 flex items-center gap-3">🗺️
               Live Route Master Report</button>
@@ -109,6 +113,12 @@
             <button onclick="window.openProcessedDeliveries()"
               class="w-full text-left px-5 py-3 text-sm font-bold hover:bg-slate-50 border-b border-slate-50 flex items-center gap-3">✅
               Processed Report</button>
+            <button onclick="window.openShiftHistoryView()"
+              class="w-full text-left px-5 py-3 text-sm font-bold hover:bg-slate-50 border-b border-slate-50 flex items-center gap-3 text-emerald-700">🕒
+              My Shifts (Attendance)</button>
+            <button onclick="window.discardLocalQueue()"
+              class="w-full text-left px-5 py-3 text-sm font-bold text-amber-700 hover:bg-amber-50 border-b border-slate-50 flex items-center gap-3">🗑️
+              Clear Pending Queue</button>
             <button onclick="window.factoryResetApp()"
               class="w-full text-left px-5 py-3 text-sm font-black text-rose-600 hover:bg-rose-50 border-b border-slate-50 flex items-center gap-3">⚠️
               Clear Cache & Reset</button>
@@ -171,7 +181,8 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                 d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4v-3l8.44-8.44A6 6 0 0115 7h.01M15 7a2 2 0 00-2-2m2 2l-2-2">
               </path>
-            </svg></div>
+            </svg>
+          </div>
           <h2 class="text-2xl font-black text-slate-800 tracking-tight">Reset Password</h2>
           <p class="text-slate-500 text-sm mt-1 font-medium">Verify your identity to reset</p>
         </div>
@@ -385,7 +396,8 @@
             <div class="bg-blue-50 p-3 rounded-xl border border-blue-200 mb-3 shadow-inner">
               <p
                 class="text-[10px] font-black text-blue-700 uppercase mb-2 border-b border-blue-100 pb-1 flex justify-between">
-                <span>📦 1. Unload Target</span></p>
+                <span>📦 1. Unload Target</span>
+              </p>
               <div class="bg-white p-2 rounded-lg border border-blue-100 text-center">
                 <span class="text-[9px] font-bold text-blue-500 block mb-1">TOTAL FULLS ORDERED</span>
                 <span class="text-xs font-black text-blue-800"><span id="sum-unl-vj" class="text-sm">0</span> VJ | <span
@@ -397,7 +409,8 @@
             <div class="bg-emerald-50 p-3 rounded-xl border border-emerald-200 mb-3 shadow-inner">
               <p
                 class="text-[10px] font-black text-emerald-700 uppercase mb-2 border-b border-emerald-100 pb-1 flex justify-between">
-                <span>✅ 2. Actual Delivered</span></p>
+                <span>✅ 2. Actual Delivered</span>
+              </p>
               <div class="grid grid-cols-2 gap-2 text-center">
                 <div class="bg-white p-2 rounded-lg border border-emerald-100">
                   <span class="text-[9px] font-bold text-emerald-500 block mb-1">ACT D (FULLS)</span>
@@ -416,7 +429,8 @@
             <div class="bg-rose-50 p-3 rounded-xl border border-rose-200 mb-3 shadow-inner">
               <p
                 class="text-[10px] font-black text-rose-700 uppercase mb-2 border-b border-rose-100 pb-1 flex justify-between">
-                <span>⏳ 3. Pending Orders</span></p>
+                <span>⏳ 3. Pending Orders</span>
+              </p>
               <div class="grid grid-cols-2 gap-2 text-center">
                 <div class="bg-white p-2 rounded-lg border border-rose-100">
                   <span class="text-[9px] font-bold text-rose-500 block mb-1">ORD D (FULLS)</span>
@@ -435,7 +449,8 @@
             <div class="bg-indigo-50 p-3 rounded-xl border border-indigo-200 shadow-inner mb-4">
               <p
                 class="text-[10px] font-black text-indigo-700 uppercase mb-2 border-b border-indigo-100 pb-1 flex justify-between">
-                <span>🚚 4. Load (Truck) Target</span></p>
+                <span>🚚 4. Load (Truck) Target</span>
+              </p>
               <div class="grid grid-cols-2 gap-2 text-center">
                 <div class="bg-white p-2 rounded-lg border border-indigo-100">
                   <span class="text-[9px] font-bold text-indigo-500 block mb-1">FULLS TO RETURN</span>
@@ -673,15 +688,16 @@
       <div
         class="bg-white p-4 shadow-sm sticky top-[60px] z-30 border-b border-slate-200 flex justify-between items-center">
         <h2 class="font-black text-lg text-emerald-700 tracking-tight">Driver Route Report</h2>
-        <button onclick="window.exportDriverReportPDF()" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow transition text-sm tracking-widest uppercase">
-            PDF Export
+        <button onclick="window.exportDriverReportPDF()"
+          class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow transition text-sm tracking-widest uppercase">
+          PDF Export
         </button>
         <button onclick="window.switchView('view-dashboard')"
           class="text-[11px] font-black text-slate-500 bg-slate-100 hover:bg-slate-200 px-4 py-2 rounded-lg border border-slate-200 shadow-sm transition">Back
         </button>
       </div>
       <div class="p-4" id="report-driver-list">
-        
+
       </div>
     </div>
 
@@ -731,6 +747,35 @@
       </div>
     </div>
 
+    <div id="view-shifts" class="hidden fade-in bg-slate-100 min-h-screen pb-10">
+      <div
+        class="bg-white p-4 shadow-sm sticky top-[60px] z-30 border-b border-slate-200 flex justify-between items-center">
+        <h2 class="font-black text-lg text-emerald-700 tracking-tight">🕒 My Shifts & Attendance</h2>
+        <button onclick="window.switchView('view-dashboard')"
+          class="text-[11px] font-black text-slate-500 bg-slate-100 hover:bg-slate-200 px-4 py-2 rounded-lg border border-slate-200 shadow-sm transition">Back</button>
+      </div>
+      <div class="p-4">
+        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 mb-4 space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">From Date</label>
+              <input type="date" id="shift-start-date"
+                class="w-full text-xs font-bold text-slate-700 p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-emerald-500">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">To Date</label>
+              <input type="date" id="shift-end-date"
+                class="w-full text-xs font-bold text-slate-700 p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-emerald-500">
+            </div>
+          </div>
+          <button onclick="window.loadShiftHistory()" id="btn-query-shifts"
+            class="w-full bg-slate-800 text-white font-black text-sm p-3 rounded-xl hover:bg-slate-900 transition mt-2">View Attendance Log</button>
+        </div>
+        <div id="shift-summary-banner" class="hidden mb-4"></div>
+        <div id="shift-list-container" class="space-y-3"></div>
+      </div>
+    </div>
+
     <!-- SETTINGS VIEW -->
     <div id="view-change-password" class="hidden p-6 fade-in min-h-screen bg-slate-50">
       <div class="bg-white p-8 rounded-3xl shadow-xl border border-slate-200 text-center max-w-sm mx-auto mt-4">
@@ -740,7 +785,8 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
               d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4v-3l8.44-8.44A6 6 0 0115 7h.01M15 7a2 2 0 00-2-2m2 2l-2-2">
             </path>
-          </svg></div>
+          </svg>
+        </div>
         <h2 class="text-2xl font-black text-slate-800 tracking-tight">Change Password</h2>
         <div class="space-y-4 mt-6 text-left">
           <div><label class="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5 ml-1">Current
@@ -823,38 +869,42 @@
   <!-- HANDSHAKE MODAL -->
   <div id="modal-handshake"
     class="fixed inset-0 z-[250] bg-slate-900/80 backdrop-blur-sm hidden flex items-center justify-center p-4 fade-in">
-    <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-6 border border-slate-200 relative">
-      <div class="text-center mb-6">
+    <div class="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-6 border border-slate-200 relative max-h-[90vh] overflow-y-auto">
+      <div class="text-center mb-4">
         <div
-          class="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center mx-auto mb-3 font-black text-2xl shadow-inner">
+          class="w-14 h-14 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center mx-auto mb-2 font-black text-2xl shadow-inner">
           🤝</div>
         <h3 class="font-black text-xl text-slate-800">EOD Handshake</h3>
-        <p class="text-xs text-slate-500 font-bold mt-1">Get the PIN from the Admin after they confirm the physical count of your van.</p>
+        <p class="text-xs text-slate-500 font-bold mt-0.5">Verify route tally & enter Admin PIN to clock out.</p>
       </div>
 
-      <div class="mt-4 pt-4 border-t border-slate-100">
+      <!-- Dynamic Live Tally, Unsynced Warning & Recent Shifts Container -->
+      <div id="hs-live-summary" class="space-y-3 text-xs mb-4"></div>
+
+      <div id="hs-pin-section" class="mt-3 pt-3 border-t border-slate-100">
         <label class="block text-[10px] font-black text-indigo-600 uppercase tracking-widest mb-2 text-center">Admin Handshake PIN</label>
         <input type="text" id="hs-pin"
-          class="w-full text-center font-black text-3xl tracking-widest bg-indigo-50 border-2 border-indigo-200 p-4 rounded-xl outline-none focus:border-indigo-500 text-indigo-900 shadow-inner"
+          class="w-full text-center font-black text-3xl tracking-widest bg-indigo-50 border-2 border-indigo-200 p-3.5 rounded-xl outline-none focus:border-indigo-500 text-indigo-900 shadow-inner"
           placeholder="••••">
+        <button id="btn-submit-handshake" onclick="window.submitHandshake()"
+          class="w-full bg-emerald-600 text-white font-black p-4 rounded-xl hover:bg-emerald-700 shadow-lg text-sm uppercase tracking-wider active:scale-95 transition mt-4">Confirm Handover</button>
       </div>
 
-      <button onclick="window.submitHandshake()"
-        class="w-full bg-emerald-600 text-white font-black p-4 rounded-xl hover:bg-emerald-700 shadow-lg text-sm uppercase tracking-wider active:scale-95 transition mt-6">Confirm Handover</button>
       <button onclick="window.closeHandshakeModal()"
         class="w-full text-xs font-bold text-slate-400 hover:text-slate-600 mt-4 uppercase tracking-widest text-center block outline-none">Cancel</button>
     </div>
   </div>
 
   <script>
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', function() {
-      navigator.serviceWorker.register('firebase-messaging-sw.js');
-    });
-  }
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('firebase-messaging-sw.js');
+      });
+    }
   </script>
-  <script src="supabase_config.js?v=1794385993"></script>
-  <script src="492_Del_JS_Core.js?v=1794385993"></script>
-  <script src="493_Del_JS_Ops.js?v=1794385993"></script>
+  <script src="supabase_config.js?v=1796436728"></script>
+  <script src="492_Del_JS_Core.js?v=1796436728"></script>
+  <script src="493_Del_JS_Ops.js?v=1796436728"></script>
 </body>
+
 </html>

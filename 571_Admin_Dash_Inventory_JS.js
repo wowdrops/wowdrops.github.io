@@ -1,49 +1,41 @@
 window.loadInventoryDashboard = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     try {
-        const supa = window.supabase1;
+        const { data: res, error } = await window.supabase1.rpc('rpc_571_get_inventory_dashboard', {
+            p_session_token: token
+        });
 
-        // 1. Fetch the single Master Scoreboard row
-        const { data: masterData, error: masterErr } = await supa
-            .from('inventory_master')
-            .select('*')
-            .eq('id', 1)
-            .single();
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load inventory dashboard.");
+        }
 
-        if (masterErr && masterErr.code !== 'PGRST116') throw masterErr; // Ignore 'No Rows' error initially
+        const masterData = res.master;
+        const batchData = res.batches || [];
         
         if (masterData) {
-            // Totals
             document.getElementById('dash-tot-vj').innerText = masterData.total_vj_owned || 0;
             document.getElementById('dash-tot-nvj').innerText = masterData.total_nvj_owned || 0;
             
-            // Godown
             document.getElementById('dash-gd-fvj').innerText = masterData.godown_full_vj || 0;
             document.getElementById('dash-gd-fnvj').innerText = masterData.godown_full_nvj || 0;
             document.getElementById('dash-gd-evj').innerText = masterData.godown_empty_vj || 0;
             document.getElementById('dash-gd-envj').innerText = masterData.godown_empty_nvj || 0;
             
-            // Transit
             document.getElementById('dash-tr-fvj').innerText = masterData.transit_full_vj || 0;
             document.getElementById('dash-tr-fnvj').innerText = masterData.transit_full_nvj || 0;
             document.getElementById('dash-tr-evj').innerText = masterData.transit_empty_vj || 0;
             document.getElementById('dash-tr-envj').innerText = masterData.transit_empty_nvj || 0;
             
-            // Customer
             document.getElementById('dash-cu-vj').innerText = masterData.customer_vj || 0;
             document.getElementById('dash-cu-nvj').innerText = masterData.customer_nvj || 0;
         }
 
-        // 2. Fetch Active Batches for Expiry Radar
-        const { data: batchData, error: batchErr } = await supa
-            .from('inventory_batches')
-            .select('batch_no, qty_active, expiry_date, can_type')
-            .eq('status', 'ACTIVE')
-            .order('expiry_date', { ascending: true });
-
-        if (batchErr) throw batchErr;
-
         var radarContainer = document.getElementById('dash-expiry-list');
-        if (!batchData || batchData.length === 0) {
+        if (batchData.length === 0) {
             radarContainer.innerHTML = '<p class="text-center py-6 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">No active batches.</p>';
             return;
         }
@@ -94,7 +86,6 @@ window.loadInventoryDashboard = async function() {
     }
 };
 
-// Register for SPA Router
 window.tabActions['inventory-dash'] = function() {
     window.loadInventoryDashboard();
 };

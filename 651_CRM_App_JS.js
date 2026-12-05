@@ -7,21 +7,29 @@ window.crmDropdownsInitialized = false;
 
 window.crmInitDropdowns = async function() {
     if (window.crmDropdownsInitialized) return;
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
     
     try {
-        const { data: setupOptions, error } = await window.supabase1.from('setup').select('key, value')
-            .in('key', ['Call_Statuses', 'WIP_Statuses', 'Completed_Statuses', 'Customer_Statuses', 'Dormancy_Reasons']);
+        const { data: res, error } = await window.supabase1.rpc('rpc_651_get_dropdowns', {
+            p_session_token: token
+        });
             
-        if(error) throw error;
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load dropdowns.");
+        }
         
+        var setupOptions = res.data || [];
         var callStatusDropdown = document.getElementById('crm-call-status');
         var custStatusDropdown = document.getElementById('crm-cust-status');
         var dormReasonDropdown = document.getElementById('crm-dorm-reason');
 
-        if(setupOptions) {
+        if (setupOptions.length > 0) {
             setupOptions.forEach(s => {
                 var keyRaw = String(s.key).toLowerCase();
-                var arr = s.value.split(',').map(x => x.trim());
+                var arr = (s.value || '').split(',').map(x => x.trim()).filter(Boolean);
                 var optionsHtml = arr.map(x => `<option value="${x}">${x}</option>`).join('');
                 
                 if(keyRaw === 'call_statuses') {
@@ -77,35 +85,43 @@ window.crmSwitchTab = function(tab) {
 };
 
 window.crmLoadQueues = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var container = document.getElementById('queue-list');
     if(container) container.innerHTML = '<div class="col-span-full text-center py-10"><p class="text-sm font-bold text-indigo-500 dark:text-indigo-400 animate-pulse tracking-widest uppercase transition-colors">Syncing Live Queues...</p></div>';
 
     try {
-        const { data: logs, error } = await window.supabase1.from('crm_dormant_call_logs').select('*').order('last_updated', { ascending: false });
+        const { data: res, error } = await window.supabase1.rpc('rpc_651_get_queues', {
+            p_session_token: token
+        });
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load CRM queues.");
+        }
 
+        const logs = res.data || [];
         window.crmQueues = { pending: [], wip: [], completed: [] };
 
-        if (logs) {
-            logs.forEach(row => {
-                var callStatus = String(row.call_status || "").trim().toUpperCase();
-                var isPending = (callStatus === "" || callStatus === "PENDING");
-                var isWip = window.crmSetupConfig.wipStatuses.includes(callStatus);
+        logs.forEach(row => {
+            var callStatus = String(row.call_status || "").trim().toUpperCase();
+            var isPending = (callStatus === "" || callStatus === "PENDING");
+            var isWip = window.crmSetupConfig.wipStatuses.includes(callStatus);
 
-                var item = {
-                    cpn: String(row.cpn_no || "").trim(),
-                    name: String(row.customer_name || "").trim(),
-                    status: callStatus || "PENDING",
-                    days: Number(row.days_dormant) || 0,
-                    dateStr: new Date(row.last_updated).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
-                    ts: new Date(row.last_updated).getTime()
-                };
+            var item = {
+                cpn: String(row.cpn_no || "").trim(),
+                name: String(row.customer_name || "").trim(),
+                status: callStatus || "PENDING",
+                days: Number(row.days_dormant) || 0,
+                dateStr: new Date(row.last_updated).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+                ts: new Date(row.last_updated).getTime()
+            };
 
-                if (isPending) window.crmQueues.pending.push(item);
-                else if (isWip) window.crmQueues.wip.push(item);
-                else window.crmQueues.completed.push(item);
-            });
-        }
+            if (isPending) window.crmQueues.pending.push(item);
+            else if (isWip) window.crmQueues.wip.push(item);
+            else window.crmQueues.completed.push(item);
+        });
         
         window.crmApplyQueueFilters();
 
@@ -196,6 +212,9 @@ window.crmDrawQueueList = function(dataArray) {
 };
 
 window.crmOpenInlineProfile = async function(cpn) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     document.getElementById('customer-360-view').classList.remove('hidden');
     document.getElementById('crm-header-title').innerText = cpn;
     document.getElementById('crm-hidden-cpn').value = cpn;
@@ -240,25 +259,36 @@ window.crmOpenInlineProfile = async function(cpn) {
     }
 
     if (window.crmCurrentTab !== 'completed') {
-        const { data: latestLog } = await window.supabase1.from('crm_dormant_call_logs').select('*').eq('cpn_no', cpn).order('last_updated', {ascending: false}).limit(1).maybeSingle();
-        
-        var callStatusDropdown = document.getElementById('crm-call-status');
-        var reasonDrop = document.getElementById('crm-dorm-reason');
-        var remarkTxt = document.getElementById('crm-remark');
-        var escalateChk = document.getElementById('crm-admin-escalate');
+        try {
+            const { data: res } = await window.supabase1.rpc('rpc_651_get_latest_log', {
+                p_session_token: token,
+                p_cpn_no: cpn
+            });
+            const latestLog = (res && res.success) ? res.log : null;
+            
+            var callStatusDropdown = document.getElementById('crm-call-status');
+            var reasonDrop = document.getElementById('crm-dorm-reason');
+            var remarkTxt = document.getElementById('crm-remark');
+            var escalateChk = document.getElementById('crm-admin-escalate');
 
-        if (latestLog) {
-            if (callStatusDropdown && latestLog.call_status) callStatusDropdown.value = latestLog.call_status;
-            if (reasonDrop && latestLog.reason_for_dormancy) reasonDrop.value = latestLog.reason_for_dormancy;
-            if (remarkTxt) remarkTxt.value = (latestLog.telecaller_feedback || "").replace("⚠️ [ADMIN REVIEW] ", "");
-        } else {
-            if (remarkTxt) remarkTxt.value = "";
+            if (latestLog) {
+                if (callStatusDropdown && latestLog.call_status) callStatusDropdown.value = latestLog.call_status;
+                if (reasonDrop && latestLog.reason_for_dormancy) reasonDrop.value = latestLog.reason_for_dormancy;
+                if (remarkTxt) remarkTxt.value = (latestLog.telecaller_feedback || "").replace("⚠️ [ADMIN REVIEW] ", "");
+            } else {
+                if (remarkTxt) remarkTxt.value = "";
+            }
+            if (escalateChk) escalateChk.checked = false;
+        } catch (e) {
+            console.error("Failed to fetch latest CRM log:", e);
         }
-        if (escalateChk) escalateChk.checked = false;
     }
 };
 
 window.crmSubmitInteraction = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var cpn = document.getElementById('crm-hidden-cpn').value;
     if(!cpn) return window.showToast ? window.showToast("Please select a lead first.", "warning") : alert("Select a lead first.");
 
@@ -272,23 +302,24 @@ window.crmSubmitInteraction = async function() {
             new_customer_status: document.getElementById('crm-cust-status').value,
             previous_customer_status: document.getElementById('crm-hidden-prev-status').value || "Unknown",
             reason_for_dormancy: document.getElementById('crm-dorm-reason').value,
-            telecaller_feedback: document.getElementById('crm-remark').value,
-            action_taken_by: window.activeAdminSession ? window.activeAdminSession.username : 'Telecaller',
-            last_updated: new Date().toISOString()
+            telecaller_feedback: document.getElementById('crm-remark').value
         };
 
         if (document.getElementById('crm-admin-escalate').checked) {
             payload.telecaller_feedback = "⚠️ [ADMIN REVIEW] " + payload.telecaller_feedback;
         }
 
-        const { error: err1 } = await window.supabase1.from('crm_dormant_call_logs').update(payload).eq('cpn_no', cpn);
-        if(err1) throw err1;
-
-        const { error: err2 } = await window.supabase1.from('ac_customers').update({ 
-            final_status: payload.new_customer_status, 
-            inactive_reason: payload.reason_for_dormancy 
-        }).eq('cpn_no', cpn);
-        if(err2) throw err2;
+        const { data: res, error } = await window.supabase1.rpc('rpc_651_save_interaction', {
+            p_session_token: token,
+            p_mode: 'SUBMIT',
+            p_cpn_no: cpn,
+            p_payload: payload
+        });
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Save interaction failed.");
+        }
 
         if (window.showToast) window.showToast("Interaction logged successfully!", "success");
         
@@ -304,6 +335,9 @@ window.crmSubmitInteraction = async function() {
 };
 
 window.quickCloseInteraction = async function(cpn) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if (!confirm("Are you sure you want to close " + cpn + "? This will log them as 'Self-Activated'.")) return;
 
     var btn = document.getElementById('crm-quick-close-btn');
@@ -318,16 +352,20 @@ window.quickCloseInteraction = async function(cpn) {
             new_customer_status: "ACTIVE",
             previous_customer_status: prevStatusEl ? prevStatusEl.value : "Unknown",
             reason_for_dormancy: "Self-Activated",
-            telecaller_feedback: "System Note: Customer placed an order independently. Ticket auto-closed via Quick Close.",
-            action_taken_by: window.activeAdminSession ? window.activeAdminSession.username : 'System',
-            last_updated: new Date().toISOString()
+            telecaller_feedback: "System Note: Customer placed an order independently. Ticket auto-closed via Quick Close."
         };
 
-        const { error: err1 } = await window.supabase1.from('crm_dormant_call_logs').update(payload).eq('cpn_no', cpn);
-        if (err1) throw err1;
-
-        const { error: err2 } = await window.supabase1.from('ac_customers').update({ final_status: "ACTIVE" }).eq('cpn_no', cpn);
-        if (err2) throw err2;
+        const { data: res, error } = await window.supabase1.rpc('rpc_651_save_interaction', {
+            p_session_token: token,
+            p_mode: 'QUICK_CLOSE',
+            p_cpn_no: cpn,
+            p_payload: payload
+        });
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Quick close failed.");
+        }
 
         if (window.showToast) window.showToast("Ticket auto-closed successfully", "success");
         document.getElementById('customer-360-view').classList.add('hidden');

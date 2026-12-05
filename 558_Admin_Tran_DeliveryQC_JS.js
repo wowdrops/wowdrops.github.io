@@ -76,26 +76,33 @@ window.parseImgUrl = function (url) {
     return match ? 'https://lh3.googleusercontent.com/d/' + match[0] : url;
 };
 
-// --- SUPABASE DATA FETCHING ---
+// --- SUPABASE DATA FETCHING (ZERO-TRUST RPC) ---
 window.loadDeliveryQCData = async function (filterArg) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     window.startQCTimer('Loading');
     document.getElementById('qc-blocks-container').innerHTML = '<div class="text-center p-8 font-bold text-slate-500 dark:text-slate-400 animate-pulse">Loading Pending Deliveries...</div>';
     window.selectedBlocks = [];
     document.getElementById('qc-select-all-chk').checked = false;
 
     try {
-        const { data: ordData, error: ordErr } = await window.supabase1.from('orders').select('cpn_no, ord_d, ord_e');
-        if (ordErr) throw ordErr;
-
-        window.existingOrd2Data = {};
-        if (ordData) {
-            ordData.forEach(o => {
-                if (o.cpn_no) window.existingOrd2Data[o.cpn_no.toUpperCase()] = { ordD: o.ord_d || 0, ordE: o.ord_e || 0 };
-            });
+        const { data: res, error } = await window.supabase1.rpc('rpc_558_get_qc_data', {
+            p_session_token: token
+        });
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load Delivery QC data.");
         }
 
-        const { data: delData, error: delErr } = await window.supabase1.from('deliveries').select('*').order('apartment', { ascending: true }).order('block', { ascending: true }).order('door', { ascending: true });
-        if (delErr) throw delErr;
+        const ordData = res.orders || [];
+        const delData = res.deliveries || [];
+
+        window.existingOrd2Data = {};
+        ordData.forEach(o => {
+            if (o.cpn_no) window.existingOrd2Data[o.cpn_no.toUpperCase()] = { ordD: o.ord_d || 0, ordE: o.ord_e || 0 };
+        });
 
         var blocksData = {};
         var counts = { total: 0, finished: 0, pending: 0 };
@@ -142,7 +149,7 @@ window.loadDeliveryQCData = async function (filterArg) {
 
             blocksData[blockId].doors.push({
                 dbId: d.id, uniqueNo: d.unique_no, doorNo: d.door || "", cpn: d.cpn_no,
-                delDate: d.del_date, enterOn: d.delivery_entered_at, enterBy: d.delivery_entered_by,
+                order_date: d.order_date, delDate: d.del_date, enterOn: d.delivery_entered_at, enterBy: d.delivery_entered_by,
                 ordD: d.ord_d || 0, ordE: d.ord_e || 0,
                 actD: (d.act_d_vj || 0) + (d.act_d_nvj || 0), actE: (d.act_e_vj || 0) + (d.act_e_nvj || 0),
                 dvj: d.act_d_vj || 0, dnvj: d.act_d_nvj || 0, evj: d.act_e_vj || 0, envj: d.act_e_nvj || 0,
@@ -197,34 +204,31 @@ window.requestEodPin = async function () {
     var originalText = btn.innerHTML;
     btn.innerHTML = '⏳ Generating...'; btn.disabled = true;
 
-    if (!window.activeAdminSession || !window.activeAdminSession.mailid) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) {
         btn.innerHTML = originalText; btn.disabled = false;
-        if (window.showToast) return window.showToast("Session error: No active admin email.", "error");
-        return;
+        return window.logoutAdmin("Session expired.");
     }
 
     window.startQCTimer('Generating PIN');
 
     try {
-        //var newPin = Math.floor(1000 + Math.random() * 9000).toString();
-        //var expiryTime = new Date(new Date().getTime() + (60 * 60 * 1000)).toISOString(); 
         var newPin = Math.floor(1000 + Math.random() * 9000).toString();
-        var expiryMins = window.adminEodPinExpiryMins || 60;
-        var expiryTime = new Date(new Date().getTime() + (expiryMins * 60 * 1000)).toISOString();
 
-        const { error } = await window.supabase1.from('users')
-            .update({ pin: newPin, pin_expiry: expiryTime })
-            .eq('mail_id', window.activeAdminSession.mailid);
+        const { data: res, error } = await window.supabase1.rpc('rpc_558_generate_eod_pin', {
+            p_session_token: token,
+            p_pin: newPin
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to generate PIN.");
+        }
 
         window.stopQCTimer('Generated', false);
-        if (window.showToast) {
-            window.showToast("PIN Generated successfully.", "success");
-            alert("🔐 EOD Handshake PIN generated:\n\n" + newPin + "\n\nProvide this PIN to the van crew. It will expire in 60 minutes.");
-        } else {
-            alert("🔐 EOD Handshake PIN generated:\n\n" + newPin + "\n\nProvide this PIN to the van crew. It will expire in 60 minutes.");
-        }
+        if (window.showToast) window.showToast("PIN Generated successfully.", "success");
+        alert("🔐 EOD Handshake PIN generated:\n\n" + newPin + "\n\nProvide this PIN to the van crew. It will expire in " + (res.expiry_mins || 60) + " minutes.");
     } catch (err) {
         window.stopQCTimer('Failed', true);
         if (window.showToast) window.showToast("Server Error: " + err.message, "error");
@@ -234,6 +238,9 @@ window.requestEodPin = async function () {
 };
 
 window.toggleRolloverLive = async function (blockId, uniqueNo, checkbox) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var isChecked = checkbox.checked;
     var statusEl = document.querySelector('.save-status-' + uniqueNo);
     statusEl.innerText = 'SAVING...';
@@ -246,8 +253,13 @@ window.toggleRolloverLive = async function (blockId, uniqueNo, checkbox) {
         var cmt = door.delComment.replace(/\[ROLLOVER: YES\]/g, "").replace(/\[ROLLOVER: NO\]/g, "").trim();
         cmt += (isChecked ? " [ROLLOVER: YES]" : " [ROLLOVER: NO]");
 
-        const { error } = await window.supabase1.from('deliveries').update({ delivery_comment: cmt.trim() }).eq('unique_no', uniqueNo);
+        const { data: res, error } = await window.supabase1.rpc('rpc_558_toggle_rollover', {
+            p_session_token: token,
+            p_unique_no: uniqueNo,
+            p_comment: cmt.trim()
+        });
         if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Save failed");
 
         door.rollover = isChecked;
         door.delComment = cmt.trim();
@@ -273,34 +285,14 @@ window.toggleRolloverLive = async function (blockId, uniqueNo, checkbox) {
 
 window.syncQCStateBatch = async function (blockId, blockData, doorsArray) {
     try {
-        var promises = [];
-        if (blockData) {
-            promises.push(window.supabase1.from('deliveries').update({
-                block_qc: "VERIFIED", variance_full: blockData.fullVar, variance_empty: blockData.empVar,
-                variance_reason: blockData.reason, van_to_block_full_can_count: blockData.v2bF,
-                block_to_van_full_count: blockData.b2vF, block_to_van_empty_count: blockData.b2vE
-            }).eq('apartment', blockData.apt).eq('block', blockData.blk));
-        }
+        const token = localStorage.getItem('wowdrops_admin_token');
+        if (!token) return;
 
-        doorsArray.forEach(d => {
-            var actD = d.dvj + d.dnvj;
-            var actE = d.evj + d.envj;
-            
-            promises.push(window.supabase1.from('deliveries').update({
-                door_qc: d.isVerified ? "VERIFIED" : null,
-                act_d: actD, 
-                act_e: actE, 
-                amount: actD * d.rate, // Correctly calculates and fills the amount column
-                act_d_vj: d.dvj, 
-                act_d_nvj: d.dnvj, 
-                act_e_vj: d.evj, 
-                act_e_nvj: d.envj,
-                replace_act_vj: d.repVj, 
-                replace_act_nvj: d.repNvj
-            }).eq('unique_no', d.uniqueNo)); // Safely queries using string unique_no
+        await window.supabase1.rpc('rpc_558_sync_qc_batch', {
+            p_session_token: token,
+            p_block_data: blockData || null,
+            p_doors_array: doorsArray || []
         });
-
-        await Promise.all(promises);
     } catch (e) { console.error("Sync Error", e); }
 };
 
@@ -355,26 +347,26 @@ window.executeTransferToSales = async function () {
         return;
     }
 
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if (!confirm("Execute batch sync for " + window.selectedBlocks.length + " selected block(s)?")) return;
 
     btn.innerText = "Syncing..."; btn.disabled = true;
     window.startQCTimer('Syncing');
 
     try {
-        var adminName = window.activeAdminSession ? window.activeAdminSession.username : 'ADMIN';
         var deliveryIdsToProcess = [];
         var rolloverOrdersBatch = [];
         var timeNow = new Date().toISOString();
         var todayDateStr = timeNow.split('T')[0];
 
-        // 1. GATHER DELIVERIES & IDENTIFY ROLLOVER SHORTAGES
         window.selectedBlocks.forEach(blockId => {
             var bData = window.cachedQCBlocksData[blockId];
 
             bData.doors.forEach(d => {
                 deliveryIdsToProcess.push(d.dbId);
 
-                // If driver marked rollover and there is a shortage, create the new pending order
                 if (d.rollover) {
                     var actD = d.dvj + d.dnvj;
                     var actE = d.evj + d.envj;
@@ -390,184 +382,61 @@ window.executeTransferToSales = async function () {
                         if (d.delComment && d.delComment.includes("[DEFERRED")) {
                             pushReason = d.delComment.replace("[DEFERRED", "[AUTO-DEFERRED");
                         }
-                        
-                        // Generate full Timestamp: YYYYMMDDHHMMSSms
+
                         var now = new Date();
-                        var yyyy = now.getFullYear();
-                        var mm = String(now.getMonth() + 1).padStart(2, '0');
-                        var dd = String(now.getDate()).padStart(2, '0');
-                        var hh = String(now.getHours()).padStart(2, '0');
-                        var min = String(now.getMinutes()).padStart(2, '0');
-                        var ss = String(now.getSeconds()).padStart(2, '0');
-                        var ms = String(now.getMilliseconds()).padStart(3, '0');
-                        var fullTimeSuffix = yyyy + mm + dd + hh + min + ss + ms;
-                        
-                        // Simply append the new timestamp with a hyphen
-                        // e.g. ORD-CPN0282-20261110205845123-20261111093045123
+                        var fullTimeSuffix = now.getFullYear() +
+                            String(now.getMonth() + 1).padStart(2, '0') +
+                            String(now.getDate()).padStart(2, '0') +
+                            String(now.getHours()).padStart(2, '0') +
+                            String(now.getMinutes()).padStart(2, '0') +
+                            String(now.getSeconds()).padStart(2, '0') +
+                            String(now.getMilliseconds()).padStart(3, '0');
+
                         var rollUniqueNo = d.uniqueNo + "-" + fullTimeSuffix;
 
                         rolloverOrdersBatch.push({
                             unique_no: rollUniqueNo,
                             cpn_no: d.cpn, apartment: bData.apartment, block: bData.blockName, door: d.doorNo,
-                            order_date: d.order_date, ord_d: diffD, ord_e: diffE, rate: d.rate, amount: diffD * d.rate,
+                            order_date: d.order_date || todayDateStr, ord_d: diffD, ord_e: diffE, rate: d.rate, amount: diffD * d.rate,
                             order_comment: pushReason, status: "PENDING", pending_qty: diffD,
-                            replace_qty: diffRep, replace_reason: d.replaceReason,
-                            created_at: timeNow, created_by: adminName
+                            replace_qty: diffRep, replace_reason: d.replaceReason
                         });
                     }
                 }
             });
         });
 
-        // 2. GODOWN HANDSHAKE VALIDATION
         var startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
-        var startOfTodayISO = startOfToday.toISOString();
 
-        const { data: eodLogs } = await window.supabase1.from('eod_log')
-            .select('*')
-            .gte('created_at', startOfTodayISO)
-            .order('created_at', { ascending: false })
-            .limit(1);
+        const activeChannelsStr = window.autoNotifyChannels || 'WHATSAPP,FIREBASE';
+        const waTemplate = window.waTemplateAdminBatch || 'admin_batch_alert';
 
-        var activeLog = eodLogs && eodLogs.length > 0 ? eodLogs[0] : null;
-
-        if (activeLog && activeLog.status !== 'Completed') {
-            throw new Error("TRANSFER BLOCKED: The Godown has not completed physical inward for today's active trip.");
-        }
-
-        // --- NEW: 2.5 SHIFT LOG HANDSHAKE VALIDATION ---
-        if (activeLog) {
-            const { data: activeShifts } = await window.supabase1.from('shift_log')
-                .select('mail_id, status, clock_out')
-                .eq('trip_id', activeLog.id);
-
-            if (activeShifts && activeShifts.length > 0) {
-                let openShifts = activeShifts.filter(s => s.status !== 'Completed' || !s.clock_out);
-                if (openShifts.length > 0) {
-                    let unclosedStaff = openShifts.map(s => s.mail_id.toUpperCase()).join(', ');
-                    throw new Error("TRANSFER BLOCKED: The following staff have not completed their Delivery EOD Handshake PIN process: " + unclosedStaff);
-                }
-            }
-        }
-        // ------------------------------------------------
-
-        // 3. LIVE COLLISION CHECK
-        const { data: ordData } = await window.supabase1.from('orders').select('cpn_no');
-        var currentOrders = ordData ? ordData.map(o => o.cpn_no.toUpperCase()) : [];
-        var liveCollisions = rolloverOrdersBatch.some(r => currentOrders.includes(r.cpn_no.toUpperCase()));
-
-        if (liveCollisions) {
-            window.loadDeliveryQCData();
-            throw new Error("LIVE COLLISION DETECTED! A customer placed a new order while you were reviewing. Please disable Rollover for highlighted exceptions.");
-        }
-
-        // 4. FIRE THE RPC TRANSFER
-        const { data: rpcResult, error: rpcErr } = await window.supabase1.rpc('process_deliveryqc_to_sales', {
+        const { data: res, error } = await window.supabase1.rpc('rpc_558_execute_transfer_to_sales', {
+            p_session_token: token,
             p_delivery_ids: deliveryIdsToProcess,
-            p_admin_name: adminName
+            p_rollover_orders: rolloverOrdersBatch,
+            p_start_of_today: startOfToday.toISOString(),
+            p_active_channels: activeChannelsStr,
+            p_wa_template: waTemplate
         });
 
-        if (rpcErr) throw rpcErr;
-
-        // 5. INSERT LEFTOVER ROLLOVER ORDERS (If Any)
-        if (rolloverOrdersBatch.length > 0) {
-            const { error: ordInsErr } = await window.supabase1.from('orders').insert(rolloverOrdersBatch);
-            if (ordInsErr) throw ordInsErr;
-        }
-
-        // 6. POST-TRANSFER RECONCILIATION
-        const { count, error: countErr } = await window.supabase1.from('deliveries')
-            .select('*', { count: 'exact', head: true });
-
-        if (count === 0 && !countErr && activeLog) {
-            const { data: allTripSales } = await window.supabase1.from('sales')
-                .select('act_d, act_e, apartment, block, van_to_block_full_can_count')
-                .gte('created_at', activeLog.created_at);
-
-            if (allTripSales) {
-                let totalActD = 0, totalActE = 0;
-                let uniqueBlockUnloads = {};
-
-                allTripSales.forEach(s => {
-                    totalActD += (s.act_d || 0);
-                    totalActE += (s.act_e || 0);
-
-                    let bKey = s.apartment + "_" + s.block;
-                    if (uniqueBlockUnloads[bKey] === undefined) {
-                        uniqueBlockUnloads[bKey] = s.van_to_block_full_can_count || 0;
-                    }
-                });
-
-                let totalUnloaded = 0;
-                Object.values(uniqueBlockUnloads).forEach(val => totalUnloaded += val);
-
-                let qcExpectedF = Math.max(0, totalUnloaded - totalActD);
-                let qcExpectedE = totalActE;
-
-                let godownActualF = (activeLog.full_vj || 0) + (activeLog.full_nvj || 0);
-                let godownActualE = (activeLog.empty_vj || 0) + (activeLog.empty_nvj || 0);
-
-                let reconStatus = 'COMPLETED';
-                let varianceNote = '';
-
-                if (qcExpectedF !== godownActualF || qcExpectedE !== godownActualE) {
-                    reconStatus = 'COMPLETED (SHORTAGE)';
-                    varianceNote = `QC Expected: ${qcExpectedF}F / ${qcExpectedE}E. Godown Received: ${godownActualF}F / ${godownActualE}E.`;
-                }
-
-                await window.supabase1.from('eod_log').update({
-                    recon_status: reconStatus,
-                    godown_variance_reason: varianceNote
-                }).eq('id', activeLog.id);
-            }
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Transfer failed.");
         }
 
         window.stopQCTimer('Synced', false);
         if (window.showToast) window.showToast("Batch Sync Successful!", "success");
 
-        // NEW: Queue Admin Alert
-        try {
-            const { data: adminUsers } = await window.supabase1.from('users').select('username').contains('app_roles', { ADMIN: [] });
-            if (adminUsers && adminUsers.length > 0) {
-                // Add this right before building the payload:
-                const activeChannelsStr = window.autoNotifyChannels || 'WHATSAPP,FIREBASE';
-                const activeChannelsArr = activeChannelsStr.split(',').map(s => s.trim());
-                const waTemplate = window.waTemplateAdminBatch || 'admin_batch_alert';
-
-                // Update your payload mapping:
-                const notifPayload = adminUsers.map(user => ({
-                    cpn_no: user.username,
-                    channel: activeChannelsStr, // <-- Now dynamic
-                    message_type: 'ADMIN_ALERT',
-                    status: 'PENDING',
-                    trigger_type: 'AUTO',
-                    target_channels: activeChannelsArr, // <-- Now dynamic
-                    raw_payload: {
-                        title: 'Batch Transfer Complete',
-                        body: `${adminName} transferred ${deliveryIdsToProcess.length} deliveries to sales.`,
-                        push_url: 'https://wowdrops.github.io/550_Admin_App.html#dashboard',
-                        wa_template: waTemplate, // <-- Now dynamic
-                        wa_variables: [adminName, deliveryIdsToProcess.length.toString(), 'DELIVERYQC']
-                    },
-                    created_by: 'executeBatchTransferToDel2'
-                }));
-                await window.supabase1.from('notification_logs').insert(notifPayload);
-            }
-        } catch (err) {
-            console.error("Failed to queue admin alert - DeliveryQC:", err);
-        }
-
         btn.innerText = "Process Selected";
         btn.disabled = false;
-        
         window.scrollAdminTo('top');
-
         window.loadDeliveryQCData();
 
     } catch (err) {
         window.stopQCTimer('Blocked', true);
-
         btn.innerText = "Process Selected";
         btn.disabled = false;
 
@@ -648,18 +517,16 @@ window.handleAdminQCUpload = async function (e) {
         const { data: pubData } = window.supabase1.storage.from('delivery_proofs').getPublicUrl(fileName);
         var finalUrl = pubData.publicUrl;
 
-        var updatePayload = {};
-        if (payload.type === 'v2b') updatePayload.van_to_block_link = finalUrl;
-        else if (payload.type === 'b2v') updatePayload.block_to_van_link = finalUrl;
-        else updatePayload.door_delivery_link = finalUrl;
-
-        // Apply to database
-        var query = window.supabase1.from('deliveries').update(updatePayload);
-        if (payload.type === 'door') query = query.eq('unique_no', payload.doorUniqueNo);
-        else query = query.eq('apartment', payload.apt).eq('block', payload.blk);
-
-        const { error: dbErr } = await query;
-        if (dbErr) throw dbErr;
+        const token = localStorage.getItem('wowdrops_admin_token');
+        const { data: dbRes, error: dbErr } = await window.supabase1.rpc('rpc_558_override_photo', {
+            p_session_token: token,
+            p_type: payload.type,
+            p_url: finalUrl,
+            p_apt: payload.apt,
+            p_blk: payload.blk,
+            p_unique_no: payload.doorUniqueNo || null
+        });
+        if (dbErr || !dbRes || !dbRes.success) throw new Error(dbErr?.message || dbRes?.error || "DB Update Failed");
 
         // Update UI
         var imgEl = document.getElementById(payload.imgId);
@@ -1056,7 +923,9 @@ window.unverifyBlock = function (blockId, skipSync) {
 
     if (!skipSync) {
         var bData = window.cachedQCBlocksData[blockId];
-        if (bData) window.supabase1.from('deliveries').update({ block_qc: "PENDING" }).eq('apartment', bData.apartment).eq('block', bData.blockName);
+        if (bData) {
+            window.syncQCStateBatch(blockId, { apt: bData.apartment, blk: bData.blockName, status_only: 'PENDING' }, []);
+        }
     }
     window.updateHeaderCounts();
     window.sortBlocks();

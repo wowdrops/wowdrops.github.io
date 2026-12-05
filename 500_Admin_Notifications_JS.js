@@ -63,6 +63,9 @@ function triggerAdminNotificationSetup() {
 
 async function subscribeAdminToPush() {
   try {
+    const sessionToken = localStorage.getItem('wowdrops_admin_token');
+    if (!sessionToken) return;
+
     const registration = await navigator.serviceWorker.register('firebase-messaging-sw.js');
     await navigator.serviceWorker.ready;
 
@@ -74,17 +77,15 @@ async function subscribeAdminToPush() {
     if (token) {
       const deviceId = getAdminDeviceId();
 
-      const { error } = await window.supabase1
-        .from('push_subscriptions_admin')
-        .upsert({
-          username: window.activeAdminSession.username,
-          device_id: deviceId,
-          subscription_json: { token: token },
-          last_active: new Date().toISOString()
-        }, { onConflict: 'username, device_id' });
+      const { data: res, error } = await window.supabase1.rpc('rpc_500_manage_push', {
+        p_session_token: sessionToken,
+        p_action: 'UPSERT',
+        p_device_id: deviceId,
+        p_fcm_token: token
+      });
 
-      if (error) {
-        console.error("Database Error:", error);
+      if (error || !res || !res.success) {
+        console.error("Database Error:", error || res?.error);
         if (window.showToast) window.showToast("Failed to save admin registration.", "error");
         return;
       }
@@ -102,23 +103,19 @@ async function checkAdminNotificationStatus() {
   }
 
   if ('Notification' in window && Notification.permission === 'denied') return;
-  if (!window.activeAdminSession || !window.activeAdminSession.username) return;
+  const sessionToken = localStorage.getItem('wowdrops_admin_token');
+  if (!sessionToken || !window.activeAdminSession || !window.activeAdminSession.username) return;
 
   const deviceId = getAdminDeviceId();
 
   try {
-    const { data, error } = await window.supabase1
-      .from('push_subscriptions_admin')
-      .select('id')
-      .eq('username', window.activeAdminSession.username)
-      .eq('device_id', deviceId)
-      .maybeSingle();
+    const { data: res, error } = await window.supabase1.rpc('rpc_500_manage_push', {
+      p_session_token: sessionToken,
+      p_action: 'CHECK',
+      p_device_id: deviceId
+    });
 
-    if (data) {
-      await window.supabase1
-        .from('push_subscriptions_admin')
-        .update({ last_active: new Date().toISOString() })
-        .eq('id', data.id);
+    if (!error && res && res.registered) {
       return;
     }
   } catch (err) {
@@ -127,11 +124,8 @@ async function checkAdminNotificationStatus() {
 
   var skippedTime = localStorage.getItem('admin_notification_skipped');
   if (skippedTime) {
-    //var hoursElapsed = (new Date().getTime() - parseInt(skippedTime)) / (1000 * 60 * 60);
-    //if (hoursElapsed < 1) return;
     var minutesElapsed = (new Date().getTime() - parseInt(skippedTime)) / (1000 * 60);
-    //alert("Minutes elapsed since last skip: " + minutesElapsed);
-    if (minutesElapsed < 1) return; // Change 60 to however many minutes you want to wait
+    if (minutesElapsed < 1) return;
   }
 
   setTimeout(function () {

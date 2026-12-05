@@ -1,4 +1,7 @@
 window.generateDormantConversionReport = async function () {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var s = document.getElementById('crm-rep-start').value;
     var e = document.getElementById('crm-rep-end').value;
     
@@ -11,38 +14,41 @@ window.generateDormantConversionReport = async function () {
         var start = new Date(s); start.setHours(0, 0, 0, 0);
         var end = new Date(e); end.setHours(23, 59, 59, 999);
 
-        const { data, error } = await window.supabase1
-            .from('crm_dormant_call_logs')
-            .select('*')
-            .gte('last_updated', start.toISOString())
-            .lte('last_updated', end.toISOString());
+        const { data: res, error } = await window.supabase1.rpc('rpc_580_9_get_crm_conversion_report', {
+            p_session_token: token,
+            p_start_iso: start.toISOString(),
+            p_end_iso: end.toISOString()
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load CRM conversion report.");
+        }
 
+        const data = res.data || [];
         var d = { totalCalls: 0, activeToInactive: 0, pendingCount: 0, lostCustomers: [], reasons: {}, agents: {} };
 
-        if (data) {
-            data.forEach(row => {
-                var status = String(row.call_status || "").trim().toLowerCase();
-                if (status === "" || status === "pending") { d.pendingCount++; return; }
-                
-                d.totalCalls++;
-                var prevStatus = String(row.previous_customer_status || "").trim().toUpperCase();
-                var newStatus = String(row.new_customer_status || "").trim().toUpperCase();
-                var reason = String(row.reason_for_dormancy || "").trim() || "Unspecified";
-                var agent = String(row.action_taken_by || "").trim() || "Unknown";
-                
-                if (prevStatus === "ACTIVE" && newStatus === "INACTIVE") {
-                    d.activeToInactive++;
-                    d.lostCustomers.push({ 
-                        cpn: String(row.cpn_no).trim(), name: String(row.customer_name).trim(), 
-                        date: new Date(row.last_updated).toLocaleDateString('en-IN', {day: '2-digit', month: 'short'}), reason: reason 
-                    });
-                }
-                d.reasons[reason] = (d.reasons[reason] || 0) + 1;
-                d.agents[agent] = (d.agents[agent] || 0) + 1;
-            });
-        }
+        data.forEach(row => {
+            var status = String(row.call_status || "").trim().toLowerCase();
+            if (status === "" || status === "pending") { d.pendingCount++; return; }
+            
+            d.totalCalls++;
+            var prevStatus = String(row.previous_customer_status || "").trim().toUpperCase();
+            var newStatus = String(row.new_customer_status || "").trim().toUpperCase();
+            var reason = String(row.reason_for_dormancy || "").trim() || "Unspecified";
+            var agent = String(row.action_taken_by || "").trim() || "Unknown";
+            
+            if (prevStatus === "ACTIVE" && newStatus === "INACTIVE") {
+                d.activeToInactive++;
+                d.lostCustomers.push({ 
+                    cpn: String(row.cpn_no).trim(), name: String(row.customer_name).trim(), 
+                    date: new Date(row.last_updated).toLocaleDateString('en-IN', {day: '2-digit', month: 'short'}), reason: reason 
+                });
+            }
+            d.reasons[reason] = (d.reasons[reason] || 0) + 1;
+            d.agents[agent] = (d.agents[agent] || 0) + 1;
+        });
 
         document.getElementById('crm-rep-content').classList.remove('hidden');
         document.getElementById('crm-rep-total').innerText = d.totalCalls;

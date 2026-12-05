@@ -23,6 +23,48 @@ function maskEmail(email) {
     return maskedName + "@" + parts[1];
 }
 
+window._custHeartbeatTimer = null;
+
+async function verifyCustomerSession() {
+    const sessionToken = localStorage.getItem('wowdrops_session_token');
+    if (!sessionToken || !activeUserSession) return false;
+
+    try {
+        const { data: res, error } = await supabase1.rpc('rpc_302_verify_session', {
+            p_session_token: sessionToken
+        });
+
+        if (error) return true; // Tolerate temporary offline/network blip
+
+        if (!res || !res.success) {
+            if (window._custHeartbeatTimer) clearInterval(window._custHeartbeatTimer);
+            localStorage.removeItem('wowdrops_customer_session');
+            localStorage.removeItem('wowdrops_session_token');
+            activeUserSession = null;
+            switchView('view-login');
+
+            var loginErr = document.getElementById('login-err');
+            if (loginErr) {
+                loginErr.innerText = (res && res.error === 'ACCOUNT_INACTIVE')
+                    ? "Your status is changed to inactive. Please contact wowdrops"
+                    : "Your secure session has expired. Please log in again.";
+                loginErr.classList.remove('hidden');
+            }
+            return false;
+        }
+        return true;
+    } catch (e) {
+        return true;
+    }
+}
+
+function startCustomerSessionHeartbeat() {
+    if (window._custHeartbeatTimer) clearInterval(window._custHeartbeatTimer);
+    window._custHeartbeatTimer = setInterval(function () {
+        verifyCustomerSession();
+    }, 60000);
+}
+
 async function handleLogin() {
   var loginId = document.getElementById('login-id').value.trim().toUpperCase();
   var loginPass = document.getElementById('login-pass').value.trim();
@@ -32,29 +74,26 @@ async function handleLogin() {
   toggleButtonState('btn-login', true, 'Verifying...');
 
   try {
-    // This currently just returns the plain text based on your JS setup
     const inputHash = await hashCustomerPassword(loginPass);
+    const deviceId = typeof getDeviceId === 'function' ? getDeviceId() : 'fallback_dev_id';
 
-    // --- NEW: SECURE RPC CALL ---
-    const { data: result, error } = await supabase1.rpc('authenticate_customer_secure', {
+    // --- ZERO TRUST LOGIN RPC ---
+    const { data: result, error } = await supabase1.rpc('rpc_302_login', {
         p_login_id: loginId,
-        p_password: inputHash
+        p_password: inputHash,
+        p_device_id: deviceId
     });
-
-    toggleButtonState('btn-login', false, 'Secure Sign In');
 
     if (error) throw error;
 
-    // --- HANDLE RPC RESPONSES ---
     if (!result.success) {
+        toggleButtonState('btn-login', false, 'Secure Sign In');
+        
         if (result.error === 'REQUIRES_SETUP') {
             document.getElementById('login-pass').blur();
             document.getElementById('login-id').blur();
-            
             passwordSetupSource = 'login';
-            // Cache the required user details for the OTP step
             window.setupUser = result.setup_user; 
-            
             showSetupEmailConfirm();
             switchView('view-new-password');
             return;
@@ -62,15 +101,19 @@ async function handleLogin() {
         if (result.error === 'ACCOUNT_INACTIVE') {
             return showError(errorEl, "Account is inactive. Please contact support.");
         }
-        
         return showError(errorEl, "Invalid Credentials. Please try again.");
     }
 
     // --- REGULAR LOGIN SUCCESS ---
     document.getElementById('login-pass').blur();
     document.getElementById('login-id').blur();
+
+    // Put the button reset back where it belongs!
+    toggleButtonState('btn-login', false, 'Secure Sign In');
     
-    // Build the session from the safe data returned by the database
+    // CRITICAL: Save the secure session token!
+    localStorage.setItem('wowdrops_session_token', result.session_token);
+
     activeUserSession = {
       cpn: result.cpn,
       name: result.name,
@@ -81,10 +124,12 @@ async function handleLogin() {
       apartment: result.apartment,
       block: result.block,
       door: result.door,
-      maxClientD: Number(result.maxClientD) || 9999
+      maxClientD: Number(result.maxClientD) || 9999,
+      maxClientE: Number(result.maxClientE) || 9999
     };
 
     localStorage.setItem('wowdrops_customer_session', JSON.stringify(activeUserSession));
+    
     updateHeaderDisplays();
     showDashboardSkeletons();
     switchView('view-dashboard');
@@ -124,74 +169,32 @@ function showSetupEmailChange() {
 
 async function sendSetupOTP(isChangingEmail) {
   var errorEl = document.getElementById('pass-setup-err');
-  var targetEmail = "";
+  var otp = Math.floor(100000 + Math.random() * 900000).toString();
+  var mobileInput = isChangingEmail ? document.getElementById('setup-verify-mobile').value.trim() : null;
+  var targetEmail = isChangingEmail ? document.getElementById('setup-new-email').value.trim() : null;
 
-  if (isChangingEmail) {
-      var mobileInput = document.getElementById('setup-verify-mobile').value.trim();
-      targetEmail = document.getElementById('setup-new-email').value.trim();
-      var dbMobile = String(window.setupUser.con1).trim();
-
-      if (!mobileInput || !targetEmail || targetEmail.indexOf('@') === -1) {
-          return showError(errorEl, "Please provide a valid mobile number and email.");
-      }
-      if (mobileInput !== dbMobile) {
-          return showError(errorEl, "Verification failed. Mobile number does not match our records.");
-      }
-
-      // --- NEW: DUPLICATE EMAIL CHECK ---
-      const { data: dupCheck } = await supabase1
-          .from('ac_customers')
-          .select('cpn_no')
-          .eq('mail_id', targetEmail)
-          .neq('cpn_no', window.setupUser.cpn_no)
-          .maybeSingle();
-
-      if (dupCheck) {
-          return showError(errorEl, "This Email ID is already registered to another account.");
-      }
-      // ----------------------------------
-
-
-      toggleButtonState('btn-setup-otp-2', true, 'Verifying...');
-  } else {
-      targetEmail = window.setupUser.mail_id ;
-      toggleButtonState('btn-setup-otp-1', true, 'Sending...');
-  }
+  if (isChangingEmail && (!mobileInput || !targetEmail || targetEmail.indexOf('@') === -1)) return showError(errorEl, "Provide valid mobile and email.");
+  toggleButtonState(isChangingEmail ? 'btn-setup-otp-2' : 'btn-setup-otp-1', true, 'Processing...');
 
   try {
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
-      const expiry = new Date(new Date().getTime() + (10 * 60 * 1000)).toISOString();
-      const payload = { otp: otp, otp_expiry: expiry };
-      if (isChangingEmail) payload.mail_id = targetEmail;
-
-      const { error: updateErr } = await supabase1
-          .from('ac_customers')
-          .update(payload)
-          .eq('cpn_no', window.setupUser.cpn_no);
-
-      if (updateErr) throw updateErr;
+      const { data: res, error } = await supabase1.rpc('rpc_302_request_otp', { p_login_id: window.setupUser.cpn_no, p_otp: otp, p_new_email: targetEmail, p_verify_mobile: mobileInput });
+      if (error) throw error;
+      if (!res.success) throw new Error(res.error);
 
       await fetch(window.GAS_WEBHOOK_URL, {
-          method: 'POST',
-          body: JSON.stringify({ email: targetEmail, otp: otp }),
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+          method: 'POST', body: JSON.stringify({ email: res.mail_id, otp: otp }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }
       });
 
-      if (isChangingEmail) toggleButtonState('btn-setup-otp-2', false, 'Verify & Send OTP');
-      else toggleButtonState('btn-setup-otp-1', false, 'Send OTP');
-      
-      window.setupUser.targetEmail = targetEmail; 
-      document.getElementById('setup-target-email').innerText = maskEmail(targetEmail);
+      window.setupUser.targetEmail = res.mail_id; 
+      document.getElementById('setup-target-email').innerText = maskEmail(res.mail_id);
       document.getElementById('setup-step-1a').classList.add('hidden');
       document.getElementById('setup-step-1b').classList.add('hidden');
       document.getElementById('setup-step-2').classList.remove('hidden');
-      document.getElementById('pass-setup-err').classList.add('hidden');
-      
+      errorEl.classList.add('hidden');
   } catch (err) {
-      if (isChangingEmail) toggleButtonState('btn-setup-otp-2', false, 'Verify & Send OTP');
-      else toggleButtonState('btn-setup-otp-1', false, 'Send OTP');
-      showError(errorEl, "Failed to send OTP: " + err.message);
+      showError(errorEl, "Failed: " + err.message);
   }
+  toggleButtonState(isChangingEmail ? 'btn-setup-otp-2' : 'btn-setup-otp-1', false, isChangingEmail ? 'Verify & Send OTP' : 'Send OTP');
 }
 
 async function submitPasswordSetup() {
@@ -200,51 +203,32 @@ async function submitPasswordSetup() {
   var p2 = document.getElementById('new-pass-2').value;
   var errorEl = document.getElementById('pass-setup-err');
 
-  // Skip OTP check if triggered from inside the dashboard
-  if (passwordSetupSource !== 'dashboard' && !otpInput) return showError(errorEl, "Please enter the 6-digit OTP.");
-  
+  if (passwordSetupSource !== 'dashboard' && !otpInput) return showError(errorEl, "Enter the 6-digit OTP.");
   if (!p1 || p1.length < 4) return showError(errorEl, "Password too short.");
   if (p1 !== p2) return showError(errorEl, "Passwords do not match.");
 
   toggleButtonState('btn-setup-save', true, 'Saving...');
-
   try {
-      var targetCpn = passwordSetupSource === 'dashboard' ? activeUserSession.cpn : window.setupUser.cpn_no;
-
-      if (passwordSetupSource !== 'dashboard') {
-          const { data: checkData, error: checkErr } = await supabase1
-              .from('ac_customers')
-              .select('otp, otp_expiry')
-              .eq('cpn_no', targetCpn)
-              .maybeSingle();
-
-          if (checkErr || !checkData) throw new Error("Customer record error.");
-          if (new Date() > new Date(checkData.otp_expiry)) throw new Error("OTP has expired.");
-          if (String(checkData.otp).trim() !== otpInput) throw new Error("Invalid OTP code.");
-      }
-
       const hashedPass = await hashCustomerPassword(p1);
-      const { error } = await supabase1
-          .from('ac_customers')
-          .update({ password_hash: hashedPass, otp: null, otp_expiry: null })
-          .eq('cpn_no', targetCpn);
-
-      if (error) throw error;
-
-      toggleButtonState('btn-setup-save', false, 'Save Password');
-      alert("Password saved successfully! Please log in.");
       
-      if (passwordSetupSource === 'dashboard') switchView('view-dashboard');
-      else {
-          document.getElementById('login-id').value = targetCpn;
+      if (passwordSetupSource === 'dashboard') {
+          const token = localStorage.getItem('wowdrops_session_token');
+          const { data: res, error } = await supabase1.rpc('rpc_302_change_password', { p_session_token: token, p_password: hashedPass });
+          if (error || !res.success) throw new Error("Session invalid. Please login again.");
+          switchView('view-dashboard');
+      } else {
+          const { data: res, error } = await supabase1.rpc('rpc_302_reset_password', { p_cpn: window.setupUser.cpn_no, p_otp: otpInput, p_password: hashedPass });
+          if (error || !res.success) throw new Error(res.error || "Failed to reset password.");
+          
+          document.getElementById('login-id').value = window.setupUser.cpn_no;
           document.getElementById('login-pass').value = '';
           switchView('view-login');
       }
-      
+      alert("Password saved successfully!");
   } catch (err) {
-      toggleButtonState('btn-setup-save', false, 'Save Password');
       showError(errorEl, err.message);
   }
+  toggleButtonState('btn-setup-save', false, 'Save Password');
 }
 
 function cancelPasswordSetup() {
@@ -271,122 +255,74 @@ async function requestOTP() {
   if (!fpId) return showError(errEl, "Mobile/CPN field cannot be blank.");
 
   toggleButtonState('btn-fp-otp', true, 'Sending...');
+  var otp = Math.floor(100000 + Math.random() * 900000).toString();
 
   try {
-      const { data, error } = await supabase1
-          .from('ac_customers')
-          .select('cpn_no, mail_id')
-          .or(`cpn_no.eq.${fpId},con1.eq.${fpId}`)
-          .maybeSingle();
+      const { data: res, error } = await supabase1.rpc('rpc_302_request_otp', { p_login_id: fpId, p_otp: otp });
+      if (error) throw error;
+      if (!res.success) throw new Error(res.error);
 
-      if (error || !data) {
-          toggleButtonState('btn-fp-otp', false, 'Send Reset OTP to Email');
-          return showError(errEl, "Account not found. Check your CPN/Mobile.");
-      }
-
-      var targetEmail = data.mail_id ;
-      if (!targetEmail) {
-          toggleButtonState('btn-fp-otp', false, 'Send Reset OTP to Email');
-          return showError(errEl, "No email address registered. Please contact support.");
-      }
-
-      window.fpCpnCache = data.cpn_no; // Store CPN for step 2
-      const otp = Math.floor(100000 + Math.random() * 900000).toString();
-      const expiry = new Date(new Date().getTime() + (10 * 60 * 1000)).toISOString();
-
-      const { error: updateErr } = await supabase1
-          .from('ac_customers')
-          .update({ otp: otp, otp_expiry: expiry })
-          .eq('cpn_no', data.cpn_no);
-
-      if (updateErr) throw updateErr;
-
+      window.fpCpnCache = res.cpn_no;
       await fetch(window.GAS_WEBHOOK_URL, {
-          method: 'POST',
-          body: JSON.stringify({ email: targetEmail, otp: otp }),
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+          method: 'POST', body: JSON.stringify({ email: res.mail_id, otp: otp }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }
       });
-
-      toggleButtonState('btn-fp-otp', false, 'Send Reset OTP to Email');
       
-      document.getElementById('fp-masked-email').innerText = maskEmail(targetEmail);
+      document.getElementById('fp-masked-email').innerText = maskEmail(res.mail_id);
       document.getElementById('fp-step-1').classList.add('hidden');
       document.getElementById('fp-step-2').classList.remove('hidden');
-
   } catch (err) {
-      toggleButtonState('btn-fp-otp', false, 'Send Reset OTP to Email');
-      showError(errEl, "Server Error: " + err.message);
+      showError(errEl, err.message === 'ACCOUNT_NOT_FOUND' ? "Account not found." : "Error: " + err.message);
   }
+  toggleButtonState('btn-fp-otp', false, 'Send Reset OTP to Email');
 }
 
 async function verifyAndResetPassword() {
   var otpInput = document.getElementById('fp-otp-input').value.trim();
   var p1 = document.getElementById('fp-new-pass').value;
   var errEl = document.getElementById('fp-err-2');
-
-  if (!otpInput) return showError(errEl, "Please enter the 6-digit OTP.");
+  if (!otpInput) return showError(errEl, "Enter the 6-digit OTP.");
   if (!p1 || p1.length < 4) return showError(errEl, "Password too short.");
 
   toggleButtonState('btn-fp-reset', true, 'Verifying...');
-
   try {
-      const { data: checkData, error: checkErr } = await supabase1
-          .from('ac_customers')
-          .select('otp, otp_expiry')
-          .eq('cpn_no', window.fpCpnCache)
-          .maybeSingle();
-
-      if (checkErr || !checkData) throw new Error("Customer record error.");
-      if (new Date() > new Date(checkData.otp_expiry)) throw new Error("OTP has expired.");
-      if (String(checkData.otp).trim() !== otpInput) throw new Error("Invalid OTP code.");
-
       const hashedPass = await hashCustomerPassword(p1);
-      const { error } = await supabase1
-          .from('ac_customers')
-          .update({ password_hash: hashedPass, otp: null, otp_expiry: null })
-          .eq('cpn_no', window.fpCpnCache);
-
-      if (error) throw error;
-
-      toggleButtonState('btn-fp-reset', false, 'Verify & Reset Password');
-      alert("Password reset successfully! Please log in.");
+      const { data: res, error } = await supabase1.rpc('rpc_302_reset_password', { p_cpn: window.fpCpnCache, p_otp: otpInput, p_password: hashedPass });
+      if (error || !res.success) throw new Error(res.error || "Failed to reset password.");
       
+      alert("Password reset successfully! Please log in.");
       document.getElementById('login-id').value = window.fpCpnCache;
       document.getElementById('login-pass').value = '';
       switchView('view-login');
-
   } catch (err) {
-      toggleButtonState('btn-fp-reset', false, 'Verify & Reset Password');
       showError(errEl, err.message);
   }
+  toggleButtonState('btn-fp-reset', false, 'Verify & Reset Password');
 }
 
-// ==========================================
-// REMAINDER FUNCTIONS (Untouched)
-// ==========================================
 async function logoutCustomer() {
-  // NEW: Delete device token on logout
-  if (activeUserSession && activeUserSession.cpn) {
-     const deviceId = localStorage.getItem('wowdrops_device_id');
-     if (deviceId) {
-       try {
-         await supabase1
-           .from('push_subscriptions')
-           .delete()
-           .eq('cpn_no', activeUserSession.cpn)
-           .eq('device_id', deviceId);
-       } catch(e) { console.error("Logout push cleanup failed", e); }
-     }
+  if (window._custHeartbeatTimer) clearInterval(window._custHeartbeatTimer);
+  
+  const token = localStorage.getItem('wowdrops_session_token');
+  const deviceId = localStorage.getItem('wowdrops_device_id');
+  if (token && deviceId) {
+     try {
+       await supabase1.rpc('rpc_305_manage_push', { p_session_token: token, p_device_id: deviceId, p_sub_json: null, p_action: 'LOGOUT' });
+     } catch(e) { console.error("Logout push cleanup failed", e); }
   }
-
   localStorage.removeItem('wowdrops_customer_session');
+  localStorage.removeItem('wowdrops_session_token');
   activeUserSession = null;
+
+  // FIX: Reset the login button and clear the password field
+  toggleButtonState('btn-login', false, 'Secure Sign In');
+  //document.getElementById('login-pass').value = '';
+
   document.getElementById('dropdown-menu').classList.add('hidden');
   switchView('view-login');
   var msgEl = document.getElementById('login-msg');
   msgEl.innerText = "You have been successfully logged out.";
   msgEl.classList.remove('hidden');
-  setTimeout(function () { msgEl.classList.add('hidden'); }, 4000);
+  setTimeout(() => msgEl.classList.add('hidden'), 4000);
 }
 
 function openProfile() {
@@ -403,38 +339,14 @@ async function submitProfileUpdate() {
   var email = document.getElementById('prof-email').value.trim();
   var wa = document.getElementById('prof-wa').value.trim();
   var msgEl = document.getElementById('prof-msg');
-
   toggleButtonState('btn-update-prof', true, 'Updating...');
 
   try {
-    if (email) {
-      const { data: existingEmailCheck } = await supabase1
-        .from('ac_customers')
-        .select('cpn_no')
-        .eq('mail_id', email)
-        .neq('cpn_no', activeUserSession.cpn)
-        .maybeSingle();
+    const token = localStorage.getItem('wowdrops_session_token');
+    const { data: res, error } = await supabase1.rpc('rpc_302_update_profile', { p_session_token: token, p_email: email, p_whatsapp: wa });
 
-      if (existingEmailCheck) {
-        toggleButtonState('btn-update-prof', false, 'Update Profile');
-        msgEl.innerText = "This Email ID is already registered to another account.";
-        msgEl.className = "text-sm font-bold text-center mt-2 block text-red-500";
-        return;
-      }
-    }
-
-    const { error } = await supabase1
-      .from('ac_customers')
-      .update({ mail_id:email, con2: wa })
-      .eq('cpn_no', activeUserSession.cpn);
-
-    toggleButtonState('btn-update-prof', false, 'Update Profile');
-
-    if (error) {
-      msgEl.innerText = "Failed to update profile: " + error.message;
-      msgEl.className = "text-sm font-bold text-center mt-2 block text-red-500";
-      return;
-    }
+    if (error) throw error;
+    if (!res.success) throw new Error(res.error);
 
     activeUserSession.email = email;
     activeUserSession.whatsapp = wa;
@@ -442,13 +354,12 @@ async function submitProfileUpdate() {
 
     msgEl.innerText = "Profile updated successfully!";
     msgEl.className = "text-sm font-bold text-center mt-2 block text-emerald-600";
-    setTimeout(function () { msgEl.classList.add('hidden'); }, 4000);
-
+    setTimeout(() => msgEl.classList.add('hidden'), 4000);
   } catch (err) {
-    toggleButtonState('btn-update-prof', false, 'Update Profile');
-    msgEl.innerText = "Network error updating profile.";
+    msgEl.innerText = (err.message === 'EMAIL_IN_USE') ? "Email ID is already registered to another account." : "Network error updating profile.";
     msgEl.className = "text-sm font-bold text-center mt-2 block text-red-500";
   }
+  toggleButtonState('btn-update-prof', false, 'Update Profile');
 }
 
 function openChangePassword() {
@@ -480,46 +391,24 @@ function skipEmailCapture() {
 async function saveCapturedEmail() {
   var email = document.getElementById('capture-email').value.trim();
   if (!email || email.indexOf('@') === -1) return alert("Please enter a valid email address.");
-
   toggleButtonState('btn-save-email', true, 'Saving...');
 
   try {
+    const token = localStorage.getItem('wowdrops_session_token');
+    const { data: res, error } = await supabase1.rpc('rpc_302_update_profile', { p_session_token: token, p_email: email, p_whatsapp: null });
 
-    // --- NEW: DUPLICATE EMAIL CHECK ---
-    const { data: dupCheck } = await supabase1
-      .from('ac_customers')
-      .select('cpn_no')
-      .eq('mail_id', email)
-      .neq('cpn_no', activeUserSession.cpn)
-      .maybeSingle();
-
-    if (dupCheck) {
-      toggleButtonState('btn-save-email', false, 'Save Email');
-      return alert("This Email ID is already registered to another account.");
-    }
-    // ----------------------------------
-
-    const { error } = await supabase1
-      .from('ac_customers')
-      .update({ mail_id: email })
-      .eq('cpn_no', activeUserSession.cpn);
-
-    toggleButtonState('btn-save-email', false, 'Save Email');
-
-    if (error) {
-      alert("Failed to save email: " + error.message);
-      return;
+    if (error) throw error;
+    if (!res.success) {
+        if (res.error === 'EMAIL_IN_USE') return alert("This Email ID is already registered to another account.");
+        throw new Error(res.error);
     }
 
     activeUserSession.email = email;
     localStorage.setItem('wowdrops_customer_session', JSON.stringify(activeUserSession));
     document.getElementById('email-modal').classList.add('hidden');
-    setTimeout(function() {
-      if (typeof checkNotificationStatus === "function") checkNotificationStatus();
-    }, 500);
-
+    setTimeout(() => { if (typeof checkNotificationStatus === "function") checkNotificationStatus(); }, 500);
   } catch (err) {
-    toggleButtonState('btn-save-email', false, 'Save Email');
     alert("Network error saving email.");
   }
+  toggleButtonState('btn-save-email', false, 'Save Email');
 }

@@ -66,13 +66,17 @@ window.handleWaChannelChange = function() {
 async function loadNotificationConfigs() {
     const templateSelect = document.getElementById('notif-wa-template');
     if (!templateSelect) return;
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return;
     try {
-        const { data, error } = await window.supabase1.from('setup').select('key, value').in('key', ['WA_TEMPLATES', 'PUSH_URL_ROUTING']);
+        const { data: res, error } = await window.supabase1.rpc('rpc_567_get_configs', {
+            p_session_token: token
+        });
         if (error) throw error;
         
         let optionsHTML = '<option value="">-- No Template (Manual Compose) --</option>';
-        if (data) {
-            data.forEach(row => {
+        if (res && res.success && res.data) {
+            res.data.forEach(row => {
                 if (row.key === 'WA_TEMPLATES') {
                     const templates = row.value.split(',').map(t => t.trim()).filter(t => t);
                     templates.forEach(t => optionsHTML += `<option value="${t}">${t}</option>`);
@@ -88,6 +92,9 @@ async function loadNotificationConfigs() {
 }
 
 async function loadGridData() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     const context = document.getElementById('notif-context-select').value;
     const tbody = document.getElementById('notif-target-grid');
     const metricHeader = document.getElementById('notif-grid-metric-header');
@@ -97,64 +104,51 @@ async function loadGridData() {
     updateSelectionUI();
 
     try {
-        let data = [], error = null;
+        const { data: res, error } = await window.supabase1.rpc('rpc_567_get_grid_data', {
+            p_session_token: token,
+            p_context: context
+        });
+
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load grid data.");
+        }
+
+        const data = res.data || [];
 
         if (context === 'GENERAL') {
             metricHeader.textContent = "A/c Status";
-            ({ data, error } = await window.supabase1.from('ac_customers').select('*').in('final_status', ['ACTIVE', 'Active']));
-            currentGridData = data ? data.map(d => ({ ...d, name: d.poc1, contact: d.con1, metric: d.final_status, isInvalid: !d.con1 || String(d.con1).length < 10 })) : [];
+            currentGridData = data.map(d => ({ ...d, name: d.poc1, contact: d.con1, metric: d.final_status, isInvalid: !d.con1 || String(d.con1).length < 10 }));
         }
         else if (context === 'ORDERS') {
             metricHeader.textContent = "Rate / Amt";
-            ({ data, error } = await window.supabase1.from('orders').select('*'));
-            currentGridData = data ? data.map(d => ({ ...d, name: d.name, contact: d.contact, metric: `₹${d.rate} / ₹${d.amount}`, isInvalid: !d.contact || String(d.contact).length < 10 })) : [];
+            currentGridData = data.map(d => ({ ...d, name: d.name, contact: d.contact, metric: `₹${d.rate} / ₹${d.amount}`, isInvalid: !d.contact || String(d.contact).length < 10 }));
         }
         else if (context === 'DELIVERIES') {
             metricHeader.textContent = "Delivered";
-            ({ data, error } = await window.supabase1.from('deliveries').select('*'));
-            currentGridData = data ? data.map(d => ({ ...d, name: d.name, contact: d.contact, metric: `D:${d.act_d || 0} E:${d.act_e || 0}`, isInvalid: !d.contact || String(d.contact).length < 10 })) : [];
+            currentGridData = data.map(d => ({ ...d, name: d.name, contact: d.contact, metric: `D:${d.act_d || 0} E:${d.act_e || 0}`, isInvalid: !d.contact || String(d.contact).length < 10 }));
         }
         else if (context === 'OUTSTANDING') {
             metricHeader.textContent = "Balance";
-            ({ data, error } = await window.supabase1.from('v_customer_outstanding').select('*'));
-            currentGridData = data ? data.map(d => ({ ...d, name: d.customer_name, contact: d.contact, metric: `₹${d.current_balance}`, isInvalid: !d.contact || String(d.contact).length < 10 })) : [];
+            currentGridData = data.map(d => ({ ...d, name: d.customer_name, contact: d.contact, metric: `₹${d.current_balance}`, isInvalid: !d.contact || String(d.contact).length < 10 }));
         }
         else if (context === 'ADMIN_USERS' || context === 'DELIVERY_USERS') {
             metricHeader.textContent = "Role";
-            // Fetch all users to bypass PostgreSQL strict space/case matching
-            ({ data, error } = await window.supabase1.from('users').select('*'));
-            
-            let filteredUsers = [];
-            if (data) {
-                filteredUsers = data.filter(u => {
-                    // 1. Safely check Active Status (ignores spaces and case)
-                    let currentStatus = String(u.status || '').trim().toUpperCase();
-                    if (currentStatus !== 'ACTIVE') return false;
-
-                    // 2. Ensure roles column exists
-                    if (!u.app_roles) return false;
-                    
-                    // 3. Safely parse the JSON
-                    let roles = {};
-                    try {
-                        roles = typeof u.app_roles === 'string' ? JSON.parse(u.app_roles) : u.app_roles;
-                    } catch (e) {
-                        return false; // Skip row if JSON is broken
-                    }
-
-                    if (!roles) return false;
-                    
-                    // 4. Check if the array actually contains assigned roles
-                    if (context === 'ADMIN_USERS') {
-                        return roles.ADMIN && Array.isArray(roles.ADMIN) && roles.ADMIN.length > 0;
-                    }
-                    if (context === 'DELIVERY_USERS') {
-                        return roles.DELIVERY && Array.isArray(roles.DELIVERY) && roles.DELIVERY.length > 0;
-                    }
+            let filteredUsers = data.filter(u => {
+                if (!u.app_roles) return false;
+                let roles = {};
+                try {
+                    roles = typeof u.app_roles === 'string' ? JSON.parse(u.app_roles) : u.app_roles;
+                } catch (e) {
                     return false;
-                });
-            }
-            
+                }
+                if (!roles) return false;
+                if (context === 'ADMIN_USERS') return roles.ADMIN && Array.isArray(roles.ADMIN) && roles.ADMIN.length > 0;
+                if (context === 'DELIVERY_USERS') return roles.DELIVERY && Array.isArray(roles.DELIVERY) && roles.DELIVERY.length > 0;
+                return false;
+            });
+
             currentGridData = filteredUsers.map(d => ({ 
                 cpn_no: d.username, 
                 name: d.username, 
@@ -164,7 +158,6 @@ async function loadGridData() {
             }));
         }
 
-        if (error) throw error;
         renderGrid();
     } catch (err) {
         console.error("Grid Load Error:", err);
@@ -309,6 +302,9 @@ async function dispatchImmediately() {
 }
 
 async function processDispatch(mode) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     const feedbackEl = document.getElementById('notif-feedback');
     const { channels, title, body, template, context } = getPayloadData();
 
@@ -327,7 +323,6 @@ async function processDispatch(mode) {
     setButtonLoading(btnEl, true, mode);
 
     try {
-        const adminUser = window.activeAdminSession ? window.activeAdminSession.username : 'Unknown Admin';
         const targetUrl = window.pushUrlMap[context] || "https://wowdrops.github.io/550_Admin_App.html";
 
         const insertData = Array.from(selectedCpns).map(cpn => {
@@ -362,15 +357,23 @@ async function processDispatch(mode) {
                     wa_template: template || null,
                     wa_variables: wa_variables,
                     push_url: targetUrl
-                },
-                created_by: adminUser
+                }
             };
         });
 
-        const { data: insertedLogs, error: insertErr } = await window.supabase1.from('notification_logs').insert(insertData).select('id, cpn_no');
+        const { data: res, error: insertErr } = await window.supabase1.rpc('rpc_567_dispatch_logs', {
+            p_session_token: token,
+            p_logs: insertData
+        });
         if (insertErr) throw insertErr;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Dispatch failed.");
+        }
 
-        if (mode === 'IMMEDIATE' && insertedLogs) {
+        const insertedLogs = res.inserted || [];
+
+        if (mode === 'IMMEDIATE' && insertedLogs.length > 0) {
             const promises = insertedLogs.map(log => 
                 window.supabase1.functions.invoke('send-alert', { body: { action: 'send_immediate', log_id: log.id } })
             );
@@ -402,6 +405,9 @@ async function processDispatch(mode) {
 // 4. COMMAND CENTER (Ledger & KPIs)
 // ------------------------------------------------------------------
 async function fetchNotificationLogs() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return;
+
     const container = document.getElementById('notif-logs-container');
     const filterChannel = document.getElementById('filter-channel').value;
     const filterStatus = document.getElementById('filter-status').value;
@@ -412,21 +418,29 @@ async function fetchNotificationLogs() {
     if(container) container.innerHTML = '<div class="flex flex-col items-center justify-center py-10"><i class="fas fa-spinner fa-spin text-2xl text-emerald-500 mb-3"></i><p class="text-[10px] font-black text-slate-500 uppercase tracking-widest">Syncing Live Ledger...</p></div>';
 
     try {
-        let query = window.supabase1.from('notification_logs').select('*').order('created_at', { ascending: false }).limit(100);
-        
-        if (dateFrom && dateTo) {
-            query = query.gte('created_at', dateFrom + "T00:00:00").lte('created_at', dateTo + "T23:59:59");
-        }
-        if(filterChannel !== 'ALL') query = query.contains('target_channels', `["${filterChannel}"]`); 
-        if(filterStatus !== 'ALL') query = query.eq('status', filterStatus);
-        if(filterTrigger !== 'ALL') query = query.eq('trigger_type', filterTrigger);
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
 
-        const { data, error } = await query;
+        const { data: res, error } = await window.supabase1.rpc('rpc_567_get_ledger_and_kpis', {
+            p_session_token: token,
+            p_from_date: dateFrom || '',
+            p_to_date: dateTo || '',
+            p_channel: filterChannel,
+            p_status: filterStatus,
+            p_trigger: filterTrigger,
+            p_today_start: todayStart.toISOString()
+        });
+
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to fetch ledger.");
+        }
 
-        calculateKPIs(); 
+        const data = res.logs || [];
+        calculateKPIs(res.today_stats || []); 
 
-        if (!data || data.length === 0) {
+        if (data.length === 0) {
             if(container) container.innerHTML = '<p class="text-[10px] font-bold text-slate-500 text-center bg-slate-50 dark:bg-slate-900 rounded-xl p-6 border border-slate-200 dark:border-slate-700 uppercase tracking-widest mt-4">No dispatches match criteria.</p>';
             return;
         }
@@ -460,7 +474,7 @@ async function fetchNotificationLogs() {
                             <div class="w-1.5 h-1.5 rounded-full ${statusDot}"></div>
                             <p class="text-[9px] font-black ${statusColor} uppercase tracking-widest">${log.status}</p>
                         </div>
-                        <p class="text-[10px] text-slate-500 font-mono">Cost: ₹${log.estimated_cost?.toFixed(2) || '0.00'}</p>
+                        <p class="text-[10px] text-slate-500 font-mono">Cost: ₹${Number(log.estimated_cost || 0).toFixed(2)}</p>
                     </div>
                 </div>`;
             }).join('');
@@ -472,25 +486,15 @@ async function fetchNotificationLogs() {
     }
 }
 
-async function calculateKPIs() {
+function calculateKPIs(todayStats = []) {
     try {
-        const todayStart = new Date();
-        todayStart.setHours(0,0,0,0);
-        
-        const { data: todayStats, error } = await window.supabase1
-            .from('notification_logs')
-            .select('status, estimated_cost')
-            .gte('created_at', todayStart.toISOString());
-            
-        if(error) throw error;
-
         let totalCost = 0;
         let pendingCount = 0;
         let successCount = 0;
         let failCount = 0;
 
         todayStats.forEach(log => {
-            totalCost += (log.estimated_cost || 0);
+            totalCost += Number(log.estimated_cost || 0);
             if (log.status === 'PENDING' || log.status === 'PROCESSING') pendingCount++;
             if (log.status === 'SUCCESS' || log.status === 'PARTIAL_SUCCESS') successCount++;
             if (log.status === 'FAILED') failCount++;

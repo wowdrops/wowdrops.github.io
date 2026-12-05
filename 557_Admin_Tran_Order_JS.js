@@ -67,16 +67,25 @@ window.loadTranOrdersData = async function () {
   const tbody = document.getElementById('ord2-tbl-body');
   if (!tbody) return;
 
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   window.startOrd2Timer('Loading');
   tbody.innerHTML = '<tr><td colspan="18" class="text-center py-10 text-indigo-500 dark:text-indigo-400 font-bold animate-pulse transition-colors">Loading live orders...</td></tr>';
 
   try {
-    const supa = window.supabase1;
-    if (!supa) throw new Error("Database not connected.");
+    const { data: res, error } = await window.supabase1.rpc('rpc_557_get_orders_workspace', {
+      p_session_token: token
+    });
 
-    const { data: setupData } = await supa.from('setup').select('key, value');
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load orders workspace.");
+    }
+
     let setupConfig = { totalAllowed: 0, restrictQty: 0, minQty: 0 };
-    (setupData || []).forEach(row => {
+    (res.setup || []).forEach(row => {
       const k = String(row.key || '').trim().toLowerCase();
       const v = Number(row.value) || 0;
       if (k === "per day can count") setupConfig.totalAllowed = v;
@@ -85,33 +94,25 @@ window.loadTranOrdersData = async function () {
     });
     ord2SetupConfig = setupConfig;
 
-    const { data: ordersData, error: ordersErr } = await supa
-      .from('orders')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (ordersErr) throw ordersErr;
-
-    const { data: outData, error: outErr } = await supa.from('v_customer_outstanding').select('*');
+    const ordersData = res.orders || [];
+    const outData = res.outstanding || [];
 
     const outDict = {};
-    if (!outErr && outData) {
-      outData.forEach(row => {
-        const cpn = String(row.cpn_no || '').trim().toUpperCase();
-        if (cpn) {
-          outDict[cpn] = {
-            m1: Number(row.old_pending || 0),
-            m2: Number(row.m2_pending || 0),
-            m3: Number(row.m1_pending || 0),
-            m4: Number(row.current_month_pending || 0),
-            cans: Number(row.cans || 0)
-          };
-        }
-      });
-    }
+    outData.forEach(row => {
+      const cpn = String(row.cpn_no || '').trim().toUpperCase();
+      if (cpn) {
+        outDict[cpn] = {
+          m1: Number(row.old_pending || 0),
+          m2: Number(row.m2_pending || 0),
+          m3: Number(row.m1_pending || 0),
+          m4: Number(row.current_month_pending || 0),
+          cans: Number(row.cans || 0)
+        };
+      }
+    });
 
     let orders = [];
-    (ordersData || []).forEach((row) => {
+    ordersData.forEach((row) => {
       const ordCpn = String(row.cpn_no || '').trim().toUpperCase();
       const ledger = outDict[ordCpn] || { m1: 0, m2: 0, m3: 0, m4: 0, cans: 0 };
       const totalDue = ledger.m1 + ledger.m2 + ledger.m3 + ledger.m4;
@@ -274,6 +275,9 @@ window.forceFetchOrd2Cpn = function () {
 };
 
 window.executeOrd2CpnFetch = async function (cpn) {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   window.startOrd2Timer('Searching');
   const card = document.getElementById('ord2-card-cpnInfo');
   card.classList.remove('hidden');
@@ -288,16 +292,20 @@ window.executeOrd2CpnFetch = async function (cpn) {
   submitBtn.disabled = true;
 
   try {
-    const supa = window.supabase1;
     const cleanCpn = cpn.trim().toUpperCase();
 
-    const { data: custData, error: custErr } = await supa
-      .from('ac_customers')
-      .select('*')
-      .eq('cpn_no', cleanCpn)
-      .maybeSingle();
+    const { data: res, error } = await window.supabase1.rpc('rpc_557_lookup_cpn_profile', {
+      p_session_token: token,
+      p_cpn_no: cleanCpn
+    });
 
-    if (custErr || !custData) {
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Search failed.");
+    }
+
+    if (!res.found || !res.customer) {
       window.stopOrd2Timer('Not Found', true);
       ord2CachedProfile = { apt: "", blk: "", door: "", name: "", contact: "", rate: 0, status: "", statusReason: "", advanceDepositAmount: 0 };
       document.getElementById('ord2-txt-infoDeposit').innerText = 'N/A';
@@ -311,11 +319,8 @@ window.executeOrd2CpnFetch = async function (cpn) {
       return;
     }
 
-    const { data: outData } = await supa
-      .from('v_customer_outstanding')
-      .select('*')
-      .eq('cpn_no', cleanCpn)
-      .maybeSingle();
+    const custData = res.customer;
+    const outData = res.outstanding;
 
     let m1 = 0, m2 = 0, m3 = 0, m4 = 0, cans = 0;
     if (outData) {
@@ -436,7 +441,8 @@ window.submitOrd2Order = async function () {
   const cmt = document.getElementById('ord2-inp-comment').value;
   const btn = document.getElementById('ord2-btn-submit');
 
-  const adminName = (window.activeAdminSession && window.activeAdminSession.username) ? window.activeAdminSession.username : 'Admin';
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
 
   if (!ord2CachedProfile || !ord2CachedProfile.name) {
     return window.showToast ? window.showToast("Wait for profile to load.", "warning") : alert("Wait for profile.");
@@ -463,102 +469,64 @@ window.submitOrd2Order = async function () {
   window.startOrd2Timer('Saving');
 
   try {
-    const supa = window.supabase1;
     const cleanCpn = cpn.toUpperCase();
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+    const estAmt = ordD * ord2CachedProfile.rate;
 
-    if (!ord2CurrentEditId) {
-      const { data: duplicateCheck, error: dupErr } = await supa
-        .from('orders')
-        .select('id')
-        .eq('cpn_no', cleanCpn)
-        .maybeSingle();
+    let yyyy = now.getFullYear();
+    let mm = String(now.getMonth() + 1).padStart(2, '0');
+    let dd = String(now.getDate()).padStart(2, '0');
+    let hh = String(now.getHours()).padStart(2, '0');
+    let min = String(now.getMinutes()).padStart(2, '0');
+    let ss = String(now.getSeconds()).padStart(2, '0');
+    let ms = String(now.getMilliseconds()).padStart(3, '0');
+    const uniqueID = "ORD-A-" + cleanCpn + "-" + yyyy + mm + dd + hh + min + ss + ms;
 
-      if (dupErr) throw dupErr;
+    const payload = {
+      cpn_no: cleanCpn,
+      apartment: ord2CachedProfile.apt,
+      block: ord2CachedProfile.blk,
+      door: ord2CachedProfile.door,
+      name: ord2CachedProfile.name,
+      contact: ord2CachedProfile.contact,
+      default_rate: ord2CachedProfile.rate,
+      can_deposit: ord2CachedProfile.advanceDepositAmount,
+      order_date: todayStr,
+      ord_d: ordD,
+      ord_e: ordE,
+      pending_qty: pendQty,
+      replace_qty: repQty,
+      replace_reason: repReason,
+      rate: ord2CachedProfile.rate,
+      amount: estAmt,
+      order_comment: cmt,
+      unique_no: uniqueID,
+      status: 'NEW'
+    };
 
-      if (duplicateCheck) {
-        btn.disabled = false;
+    const { data: res, error } = await window.supabase1.rpc('rpc_557_save_order', {
+      p_session_token: token,
+      p_edit_id: ord2CurrentEditId ? Number(ord2CurrentEditId) : null,
+      p_payload: payload
+    });
+
+    if (error) throw error;
+    if (!res || !res.success) {
+      btn.disabled = false;
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      if (res && res.error === 'DUPLICATE_ORDER') {
         window.stopOrd2Timer('Declined', true);
         if (window.showToast) window.showToast("Active order already exists for " + cleanCpn + ".", "error");
         return;
       }
+      throw new Error(res?.error || "Save failed.");
     }
 
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-    const estAmt = ordD * ord2CachedProfile.rate;
-    var payload = null;
-
-    if (ord2CurrentEditId) {
-      //update
-      payload = {
-        cpn_no: cleanCpn,
-        apartment: ord2CachedProfile.apt,
-        block: ord2CachedProfile.blk,
-        door: ord2CachedProfile.door,
-        name: ord2CachedProfile.name,
-        contact: ord2CachedProfile.contact,
-        default_rate: ord2CachedProfile.rate,
-        can_deposit: ord2CachedProfile.advanceDepositAmount,
-        order_date: todayStr,
-        ord_d: ordD,
-        ord_e: ordE,
-        pending_qty: pendQty,
-        replace_qty: repQty,
-        replace_reason: repReason,
-        rate: ord2CachedProfile.rate,
-        amount: estAmt,
-        order_comment: cmt,
-      }
-    } else {
-      //insert
-      let now = new Date();
-      let yyyy = now.getFullYear();
-      let mm = String(now.getMonth() + 1).padStart(2, '0');
-      let dd = String(now.getDate()).padStart(2, '0');
-      let hh = String(now.getHours()).padStart(2, '0');
-      let min = String(now.getMinutes()).padStart(2, '0');
-      let ss = String(now.getSeconds()).padStart(2, '0');
-      let ms = String(now.getMilliseconds()).padStart(3, '0');
-      
-      const uniqueID = "ORD-A-" + cleanCpn + "-" + yyyy + mm + dd + hh + min + ss + ms;
-      payload = {
-        cpn_no: cleanCpn,
-        apartment: ord2CachedProfile.apt,
-        block: ord2CachedProfile.blk,
-        door: ord2CachedProfile.door,
-        name: ord2CachedProfile.name,
-        contact: ord2CachedProfile.contact,
-        default_rate: ord2CachedProfile.rate,
-        can_deposit: ord2CachedProfile.advanceDepositAmount,
-        order_date: todayStr,
-        ord_d: ordD,
-        ord_e: ordE,
-        pending_qty: pendQty,
-        replace_qty: repQty,
-        replace_reason: repReason,
-        rate: ord2CachedProfile.rate,
-        amount: estAmt,
-        order_comment: cmt,
-        unique_no: uniqueID,
-        status: 'NEW',
-        created_by: adminName
-      };
-    }
-    if (ord2CurrentEditId) {
-      const { error } = await supa.from('orders').update(payload).eq('id', ord2CurrentEditId);
-      if (error) throw error;
-      window.stopOrd2Timer('Saved', false);
-      if (window.showToast) window.showToast("Order updated.", "success");
-      window.resetOrd2Form();
-      window.loadTranOrdersData();
-    } else {
-      const { error } = await supa.from('orders').insert([payload]);
-      if (error) throw error;
-      window.stopOrd2Timer('Saved', false);
-      if (window.showToast) window.showToast("Order placed successfully.", "success");
-      window.resetOrd2Form();
-      window.loadTranOrdersData();
-    }
+    window.stopOrd2Timer('Saved', false);
+    if (window.showToast) window.showToast(ord2CurrentEditId ? "Order updated." : "Order placed successfully.", "success");
+    window.resetOrd2Form();
+    window.loadTranOrdersData();
   } catch (err) {
     btn.disabled = false;
     window.stopOrd2Timer('Failed', true);
@@ -567,12 +535,21 @@ window.submitOrd2Order = async function () {
 };
 
 window.triggerOrd2Delete = async function (uniqueNo) {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (confirm("Are you sure you want to permanently delete this order?")) {
     window.startOrd2Timer('Deleting');
     try {
-      const supa = window.supabase1;
-      const { error } = await supa.from('orders').delete().eq('id', uniqueNo);
+      const { data: res, error } = await window.supabase1.rpc('rpc_557_delete_order', {
+        p_session_token: token,
+        p_order_id: Number(uniqueNo)
+      });
       if (error) throw error;
+      if (!res || !res.success) {
+        if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+        throw new Error(res?.error || "Delete failed.");
+      }
       window.stopOrd2Timer('Deleted', false);
       if (window.showToast) window.showToast("Order deleted.", "success");
       window.loadTranOrdersData();
@@ -594,6 +571,9 @@ window.executeBatchTransferToDel2 = async function () {
     return window.showToast ? window.showToast("Select at least one order to transfer.", "warning") : alert("Select orders.");
   }
 
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (confirm("Transfer " + selectedIds.length + " orders to deliveries stage?")) {
     btn.disabled = true;
     window.startOrd2Timer('Transferring');
@@ -601,7 +581,6 @@ window.executeBatchTransferToDel2 = async function () {
     try {
       const adminName = (window.activeAdminSession && window.activeAdminSession.username) ? window.activeAdminSession.username : 'Admin';
 
-      // 1. Single RPC Call handles everything (Transfer, Delete, and Notification Logs)
       const { data: result, error } = await window.supabase1.rpc('process_daily_order_transfers', {
         p_order_ids: selectedIds,
         p_admin_name: adminName
@@ -609,48 +588,28 @@ window.executeBatchTransferToDel2 = async function () {
 
       if (error) throw error;
 
-      // 2. Handle the Safety Check Failure
       if (!result.success && result.error === 'DELIVERIES_NOT_EMPTY') {
         btn.disabled = false;
         window.stopOrd2Timer('Declined', true);
         return window.showToast ? window.showToast(result.message, "error") : alert(result.message);
       }
 
-      // 3. Success!
       window.stopOrd2Timer('Transferred', false);
       btn.disabled = false;
       if (window.showToast) window.showToast(result.transferred_count + " records moved to deliveries & alerts queued.", "success");
 
-      // NEW: Queue Admin Alert
+      // Queue Admin Alert via Zero-Trust RPC
       try {
-        // Fetch all ADMIN users
-        const { data: adminUsers } = await window.supabase1.from('users').select('username').contains('app_roles', { ADMIN: [] });
+        const activeChannelsStr = window.autoNotifyChannels || 'WHATSAPP,FIREBASE';
+        const waTemplate = window.waTemplateAdminBatch || 'admin_batch_alert';
 
-        if (adminUsers && adminUsers.length > 0) {
-          // Add this right before building the payload:
-          const activeChannelsStr = window.autoNotifyChannels || 'WHATSAPP,FIREBASE';
-          const activeChannelsArr = activeChannelsStr.split(',').map(s => s.trim());
-          const waTemplate = window.waTemplateAdminBatch || 'admin_batch_alert';
-
-          // Update your payload mapping:
-          const notifPayload = adminUsers.map(user => ({
-            cpn_no: user.username,
-            channel: activeChannelsStr, // <-- Now dynamic
-            message_type: 'ADMIN_ALERT',
-            status: 'PENDING',
-            trigger_type: 'AUTO',
-            target_channels: activeChannelsArr, // <-- Now dynamic
-            raw_payload: {
-              title: 'Batch Transfer Complete',
-              body: `${adminName} transferred ${result.transferred_count} orders to Deliveries.`,
-              push_url: 'https://wowdrops.github.io/550_Admin_App.html#dashboard',
-              wa_template: waTemplate, // <-- Now dynamic
-              wa_variables: [adminName, result.transferred_count.toString(), 'ORDERS']
-            },
-            created_by: 'executeBatchTransferToDel2'
-          }));
-          await window.supabase1.from('notification_logs').insert(notifPayload);
-        }
+        await window.supabase1.rpc('rpc_557_queue_batch_alert', {
+          p_session_token: token,
+          p_transferred_count: Number(result.transferred_count || selectedIds.length),
+          p_stage_name: 'ORDERS',
+          p_active_channels: activeChannelsStr,
+          p_wa_template: waTemplate
+        });
       } catch (err) {
         console.error("Failed to queue admin alert - MANAGE ORDERS:", err);
       }

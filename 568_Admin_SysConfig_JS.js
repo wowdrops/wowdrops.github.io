@@ -55,40 +55,46 @@ window.setSysLoader = function(show) {
 };
 
 // --- DYNAMIC RENDERING LOGIC ---
+// --- DYNAMIC RENDERING LOGIC (WITH FOR_DEVELOPER SUPER ADMIN GUARD) ---
+window.isSuperAdminSys = false;
+
 window.loadSysConfig = async function() {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   window.setSysLoader(true);
   window.startSysTimer('Loading');
   
   try {
-      const supa = window.supabase1;
-      if (!supa) throw new Error("Supabase not initialized");
-
-      // Fetch all columns, sort by tabname first, then key
-      const { data, error } = await supa.from('setup').select('*').order('tabname', { ascending: true, nullsFirst: false }).order('key', { ascending: true });
+      const { data: res, error } = await window.supabase1.rpc('rpc_568_get_sys_config', {
+          p_session_token: token
+      });
       if (error) throw error;
+      if (!res || !res.success) {
+          if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+          throw new Error(res?.error || "Failed to load system configurations.");
+      }
+
+      window.isSuperAdminSys = !!res.is_super_admin;
+      const data = res.data || [];
 
       // Group data intelligently by tabname
       const groupedData = {};
-      (data || []).forEach(row => {
+      data.forEach(row => {
           const tab = (row.tabname && row.tabname.trim() !== '') ? row.tabname.toUpperCase() : 'GENERAL SETUP';
           if (!groupedData[tab]) groupedData[tab] = [];
           groupedData[tab].push(row);
       });
 
       const container = document.getElementById('sys-dynamic-container');
-      
-      // Clear out the container but leave the loader element intact
       const loaderHtml = document.getElementById('sys-config-loader').outerHTML;
       container.innerHTML = loaderHtml;
 
-      // Build the UI completely dynamically
       for (const tabName in groupedData) {
           const itemCount = groupedData[tabName].length;
           
           let sectionHtml = `
             <div class="mb-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden">
-               
-               <!-- Clickable Accordion Header -->
                <div onclick="window.toggleSysSection(this)" class="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900/80 transition-colors select-none">
                  <div class="flex items-center gap-3">
                    <div class="w-2 h-6 bg-cyan-500 rounded-full shrink-0"></div>
@@ -98,8 +104,6 @@ window.loadSysConfig = async function() {
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M19 9l-7 7-7-7"></path></svg>
                  </div>
                </div>
-               
-               <!-- Collapsible Body (Hidden by default) -->
                <div class="section-body p-4 md:p-6 space-y-4 hidden">
           `;
 
@@ -110,36 +114,62 @@ window.loadSysConfig = async function() {
               const safeRemark = row.remark || '';
               const safeTab = row.tabname || '';
               const safeBy = row.created_by || 'SYSTEM';
-              
+              const isDevKey = String(row.for_developer || '').trim().toUpperCase() === 'YES';
+              const isLockedForUser = isDevKey && !window.isSuperAdminSys;
+
               let safeDate = '--';
               if (row.created_at) {
                  const dt = new Date(row.created_at);
                  safeDate = dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
               }
 
+              const lockAttr = isLockedForUser ? 'readonly disabled' : '';
+              const inputBgClass = isLockedForUser
+                  ? 'bg-slate-100 dark:bg-slate-900 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 focus:ring-2 focus:ring-cyan-500';
+
+              const devBadgeHtml = isDevKey
+                  ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-widest ${isLockedForUser ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 border border-amber-200 dark:border-amber-800' : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'}">${isLockedForUser ? '🔒 Developer Only (Read-Only)' : '🛠️ Developer Key'}</span>`
+                  : '';
+
+              const devToggleHtml = window.isSuperAdminSys
+                  ? `<div class="lg:col-span-1">
+                        <label class="text-[10px] font-black text-indigo-500 uppercase tracking-widest block mb-1.5 ml-1">For Developer</label>
+                        <select class="cfg-dev w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-black text-slate-700 dark:text-slate-300 outline-none focus:ring-2 focus:ring-cyan-500 shadow-inner">
+                            <option value="NO" ${!isDevKey ? 'selected' : ''}>NO (All Admins)</option>
+                            <option value="YES" ${isDevKey ? 'selected' : ''}>YES (Super Admin Only)</option>
+                        </select>
+                     </div>`
+                  : `<input type="hidden" class="cfg-dev" value="${isDevKey ? 'YES' : 'NO'}">`;
+
               sectionHtml += `
-                <div class="config-row p-5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl relative transition-colors shadow-sm" data-id="${safeId}">
+                <div class="config-row p-5 bg-slate-50 dark:bg-slate-950 border ${isLockedForUser ? 'border-amber-200/70 dark:border-amber-900/40' : 'border-slate-200 dark:border-slate-800'} rounded-2xl relative transition-colors shadow-sm" data-id="${safeId}" data-locked="${isLockedForUser ? 'true' : 'false'}">
                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-5">
                       
                       <div class="lg:col-span-1">
-                        <label class="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5 ml-1">Key Name</label>
+                        <div class="flex items-center justify-between mb-1.5 ml-1">
+                            <label class="text-[10px] font-black text-slate-500 uppercase tracking-widest">Key Name</label>
+                            ${devBadgeHtml}
+                        </div>
                         <input type="text" class="cfg-key w-full p-3 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-black text-slate-500 dark:text-slate-400 cursor-not-allowed shadow-inner" value="${safeKey}" readonly title="System Keys cannot be renamed.">
                       </div>
                       
                       <div class="lg:col-span-2">
                         <label class="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5 ml-1">Value / Payload</label>
-                        <textarea rows="1" class="cfg-val w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 outline-none focus:ring-2 focus:ring-cyan-500 transition-colors resize-y shadow-inner">${safeValue}</textarea>
+                        <textarea rows="1" ${lockAttr} class="cfg-val w-full p-3 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium outline-none transition-colors resize-y shadow-inner ${inputBgClass}">${safeValue}</textarea>
                       </div>
 
                       <div class="lg:col-span-1">
                         <label class="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5 ml-1">Tab Grouping</label>
-                        <input type="text" class="cfg-tab w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-300 outline-none focus:ring-2 focus:ring-cyan-500 transition-colors shadow-inner" value="${safeTab}">
+                        <input type="text" ${lockAttr} class="cfg-tab w-full p-3 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-bold outline-none transition-colors shadow-inner ${inputBgClass}" value="${safeTab}">
                       </div>
                       
-                      <div class="lg:col-span-2">
+                      <div class="${window.isSuperAdminSys ? 'lg:col-span-1' : 'lg:col-span-2'}">
                         <label class="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1.5 ml-1">Remark / Usage Info</label>
-                        <input type="text" class="cfg-remark w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 outline-none focus:ring-2 focus:ring-cyan-500 transition-colors shadow-inner" value="${safeRemark}">
+                        <input type="text" ${lockAttr} class="cfg-remark w-full p-3 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium outline-none transition-colors shadow-inner ${inputBgClass}" value="${safeRemark}">
                       </div>
+
+                      ${devToggleHtml}
 
                       <div class="lg:col-span-1">
                         <label class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-1.5 ml-1">Created By</label>
@@ -236,48 +266,50 @@ window.addNewSysConfig = function() {
 };
 
 // --- BULK UPSERT ALL DATA TO SUPABASE ---
+// --- BULK UPSERT ALL DATA TO SUPABASE VIA ZERO-TRUST RPC ---
 window.saveSysConfig = async function() {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (!confirm("Are you sure you want to update the global database configurations? This affects live operations.")) return;
   
   window.setSysLoader(true);
   window.startSysTimer('Saving');
 
   try {
-      const supa = window.supabase1;
-      if (!supa) throw new Error("Supabase not initialized");
-      const currentUser = window.activeAdminSession ? window.activeAdminSession.username : 'ADMIN';
-
       const updatePayload = [];
       
-      // Iterate through every rendered config row on the screen
       document.querySelectorAll('.config-row').forEach(row => {
-          const id = row.getAttribute('data-id');
-          const key = row.querySelector('.cfg-key').value.trim();
-          
-          if (!key) return; // Skip entirely blank rows
+          // Skip rows locked for non-Super Admins
+          if (row.getAttribute('data-locked') === 'true') return;
 
-          const payloadObj = {
+          const keyEl = row.querySelector('.cfg-key');
+          const key = keyEl ? keyEl.value.trim() : '';
+          if (!key) return;
+
+          const devEl = row.querySelector('.cfg-dev');
+
+          updatePayload.push({
               key: key,
               value: row.querySelector('.cfg-val').value.trim(),
               remark: row.querySelector('.cfg-remark').value.trim(),
-              tabname: row.querySelector('.cfg-tab').value.trim() || 'GENERAL SETUP' 
-          };
-
-          // If this is a brand new row (no existing ID), stamp the created_by user
-          if (!id) {
-              payloadObj.created_by = currentUser;
-          }
-          
-          updatePayload.push(payloadObj);
+              tabname: row.querySelector('.cfg-tab').value.trim() || 'GENERAL SETUP',
+              for_developer: devEl ? devEl.value : 'NO'
+          });
       });
 
-      // Upsert using 'key'
-      const { error } = await supa.from('setup').upsert(updatePayload, { onConflict: 'key' });
+      const { data: res, error } = await window.supabase1.rpc('rpc_568_save_sys_config', {
+          p_session_token: token,
+          p_rows: updatePayload
+      });
+
       if (error) throw error;
+      if (!res || !res.success) {
+          if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+          throw new Error(res?.error || "Update failed.");
+      }
 
       if(window.showToast) window.showToast("Global configurations securely updated.", "success");
-
-      // Reload the screen to fetch fresh IDs and rearrange any changed tab groups
       await window.loadSysConfig();
 
   } catch (err) {

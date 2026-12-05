@@ -7,45 +7,28 @@ window.updatePasswordInternal = async function () {
   if (!cur || !nPass || !cPass) return window.showNotif(fb, "All fields are mandatory.", false); 
   if (nPass !== cPass) return window.showNotif(fb, "Passwords mismatch.", false); 
   
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) {
+      window.logoutAdmin("Session missing. Please sign in again.");
+      return;
+  }
+
   document.getElementById('btn-change-pass').innerText = "Saving..."; 
   
   try {
-      const supa = window.supabase1;
-      const username = window.activeAdminSession.username;
-      
-      if (!supa) throw new Error("Supabase not initialized");
-      if (!username) throw new Error("User reference context dropped.");
+      const hashedCur = await window.hashPassword(cur);
+      const hashedNew = await window.hashPassword(nPass);
 
-      const hashPassword = async (plainText) => {
-          const encoder = new TextEncoder();
-          const data = encoder.encode(plainText);
-          const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-          return Array.from(new Uint8Array(hashBuffer))
-              .map(b => b.toString(16).padStart(2, '0'))
-              .join('');
-      };
+      const { data: res, error } = await window.supabase1.rpc('rpc_590_change_password', {
+          p_session_token: token,
+          p_current_hash: hashedCur,
+          p_new_hash: hashedNew
+      });
 
-      const hashedCur = await hashPassword(cur);
-      const hashedNew = await hashPassword(nPass);
-
-      const { data: user, error: fetchError } = await supa
-          .from('users')
-          .select('password_hash')
-          .eq('username', username)
-          .single();
-
-      if (fetchError || !user) throw new Error("User reference context dropped.");
-
-      if (user.password_hash !== hashedCur) {
-          throw new Error("Current password validation failed.");
+      if (error) throw error;
+      if (!res || !res.success) {
+          throw new Error(res?.error || "Current password validation failed.");
       }
-
-      const { error: updateError } = await supa
-          .from('users')
-          .update({ password_hash: hashedNew })
-          .eq('username', username);
-
-      if (updateError) throw updateError;
 
       window.showNotif(fb, "Password updated successfully.", true); 
       document.getElementById('cp-current').value = ""; 
@@ -59,9 +42,7 @@ window.updatePasswordInternal = async function () {
   }
 };
 
-// FIX: Register the tab with the router so the screen isn't blank
 window.tabActions['password'] = function() {
-    // Clear fields if the user leaves and comes back
     document.getElementById('cp-current').value = ""; 
     document.getElementById('cp-new').value = ""; 
     document.getElementById('cp-confirm').value = "";

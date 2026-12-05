@@ -25,6 +25,9 @@ window.toggleDormantControls = function () {
 window.loadDormantData = async function (minDays, maxDays, sortText) {
     if (minDays === undefined) return;
 
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if (!window.currentDormantStatus) {
         window.loadDormantStatuses();
         return setTimeout(function() { window.loadDormantData(minDays, maxDays, sortText); }, 500);
@@ -48,34 +51,35 @@ window.loadDormantData = async function (minDays, maxDays, sortText) {
     document.getElementById('selectAllDormant').checked = false;
     
     try {
-        const { data: customers, error: custErr } = await window.supabase1
-            .from('ac_customers')
-            .select('cpn_no, poc1, con1, apartment, block, door, final_status')
-            .ilike('final_status', window.currentDormantStatus);
-            
-        if (custErr) throw custErr;
-        
+        const { data: res, error } = await window.supabase1.rpc('rpc_580_3_get_dormant_data', {
+            p_session_token: token,
+            p_status: window.currentDormantStatus
+        });
+
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load dormant data.");
+        }
+
+        const customers = res.customers || [];
+        const salesData = res.sales || [];
+
         var activeCpns = {};
-        if (customers) {
-            customers.forEach(c => {
-                activeCpns[c.cpn_no.toUpperCase()] = {
-                    name: c.poc1, contact: c.con1, apt: c.apartment, blk: c.block, door: c.door, lastOrderTs: 0
-                };
-            });
-        }
+        customers.forEach(c => {
+            if (!c.cpn_no) return;
+            activeCpns[c.cpn_no.toUpperCase()] = {
+                name: c.poc1, contact: c.con1, apt: c.apartment, blk: c.block, door: c.door, lastOrderTs: 0
+            };
+        });
 
-        const { data: salesData, error: salesErr } = await window.supabase1.from('sales').select('cpn_no, del_date');
-        if (salesErr) throw salesErr;
-
-        if (salesData) {
-            salesData.forEach(s => {
-                var rowCpn = (s.cpn_no || "").toUpperCase();
-                if (activeCpns.hasOwnProperty(rowCpn) && s.del_date) {
-                    var tstamp = new Date(s.del_date + "T00:00:00").getTime();
-                    if (tstamp > activeCpns[rowCpn].lastOrderTs) activeCpns[rowCpn].lastOrderTs = tstamp;
-                }
-            });
-        }
+        salesData.forEach(s => {
+            var rowCpn = (s.cpn_no || "").toUpperCase();
+            if (activeCpns.hasOwnProperty(rowCpn) && s.del_date) {
+                var tstamp = new Date(s.del_date + "T00:00:00").getTime();
+                if (tstamp > activeCpns[rowCpn].lastOrderTs) activeCpns[rowCpn].lastOrderTs = tstamp;
+            }
+        });
 
         var results = [];
         var today = new Date();
@@ -122,7 +126,6 @@ window.loadDormantData = async function (minDays, maxDays, sortText) {
             var dColor = (u.daysDormant > 14) ? "bg-red-100 dark:bg-red-900/40 text-red-800 dark:text-red-400" : "bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-400";
             var dispDays = u.daysDormant === 999 ? ">30" : u.daysDormant;
             
-            // SPA Standard: Interactive Customer 360 Badge
             var cpnBadge = "<span class='inline-flex items-center gap-1.5 px-2 py-0.5 mt-1 bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400 rounded-md hover:bg-indigo-100 dark:hover:bg-indigo-900/50 hover:shadow-sm active:scale-95 transition-all cursor-pointer group' onclick='window.openCustomer360(\"" + u.cpn + "\")'>" + u.cpn + "<svg class='w-3.5 h-3.5 text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors' fill='none' stroke='currentColor' viewBox='0 0 24 24'><path stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14'></path></svg></span>";
             
             h += "<tr class='hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors'>" +
@@ -168,10 +171,15 @@ window.toggleAllDormant = function (source) {
 };
 
 window.loadDormantStatuses = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return;
   try {
-    const { data, error } = await window.supabase1.from('setup').select('value').eq('key', 'final_status_options').maybeSingle();
+    const { data: res, error } = await window.supabase1.rpc('rpc_580_3_get_dormant_statuses', {
+      p_session_token: token
+    });
+    if (error) throw error;
     var statuses = ['Active'];
-    if (data && data.value) statuses = data.value.split(',').map(s => s.trim());
+    if (res && res.success && res.value) statuses = res.value.split(',').map(s => s.trim());
 
     if (!window.currentDormantStatus) window.currentDormantStatus = statuses[0];
 
@@ -228,6 +236,9 @@ window.exportDormantCSV = function () {
 };
 
 window.pushDormantListToCRM = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var checkboxes = document.querySelectorAll('.dormant-cb:checked');
     if (checkboxes.length === 0) return alert("Select at least one customer to push.");
 
@@ -243,58 +254,26 @@ window.pushDormantListToCRM = async function() {
     var originalText = btn.innerText; btn.innerText = "Pushing..."; btn.disabled = true;
 
     try {
-        const { data: setupData } = await window.supabase1.from('setup').select('value').eq('key', 'wip_statuses').maybeSingle();
-        var wipStatuses = setupData && setupData.value ? setupData.value.split(',').map(s => s.trim().toUpperCase()) : [];
-
-        const { data: existingData, error: extErr } = await window.supabase1.from('crm_dormant_call_logs').select('cpn_no, call_status');
-        if (extErr) throw extErr;
-
-        var activeCPNs = {};
-        if (existingData) {
-            existingData.forEach(row => {
-                var callStatus = (row.call_status || "").trim().toUpperCase();
-                if (callStatus === "" || callStatus === "PENDING" || wipStatuses.includes(callStatus)) {
-                    activeCPNs[(row.cpn_no || "").trim().toUpperCase()] = true;
-                }
-            });
-        }
-
         var timestamp = new Date();
-        var newRows = [];
-        var skippedCount = 0;
+        var dateSuffix = timestamp.toLocaleDateString('en-IN', {year:'2-digit', month:'2-digit', day:'2-digit'}).replace(/\//g, '');
 
-        payload.forEach(c => {
-            var cleanCpn = String(c.cpn).trim().toUpperCase();
-            if (!forcePush && activeCPNs[cleanCpn]) { skippedCount++; return; }
-
-            var dateSuffix = timestamp.toLocaleDateString('en-IN', {year:'2-digit', month:'2-digit', day:'2-digit'}).replace(/\//g, '');
-            var logId = "DORM-" + dateSuffix + "-" + Math.floor(1000 + Math.random() * 9000);
-            var currentUser = window.activeAdminSession ? window.activeAdminSession.username : 'Admin';
-
-            newRows.push({
-                log_id: logId, 
-                date_added: timestamp.toISOString().split('T')[0],
-                cpn_no: cleanCpn, 
-                customer_name: c.name || "Unknown", 
-                phone: c.phone || "N/A", 
-                days_dormant: c.days || 0,
-                call_status: "Pending", 
-                action_taken_by: "Admin", 
-                created_by: currentUser, 
-                created_at: timestamp.toISOString(), 
-                last_updated: timestamp.toISOString()
-            });
+        const { data: res, error } = await window.supabase1.rpc('rpc_580_3_push_dormant_to_crm', {
+            p_session_token: token,
+            p_customers: payload,
+            p_force_push: forcePush,
+            p_date_suffix: dateSuffix
         });
 
-        if (newRows.length > 0) {
-            const { error: insErr } = await window.supabase1.from('crm_dormant_call_logs').insert(newRows);
-            if (insErr) throw insErr;
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to push to CRM.");
         }
         
         if (typeof window.showToast === 'function') {
-            window.showToast(newRows.length + " pushed. " + skippedCount + " skipped.", "success");
+            window.showToast(res.pushed_count + " pushed. " + res.skipped_count + " skipped.", "success");
         } else {
-            alert(newRows.length + " customers pushed. " + skippedCount + " skipped (already active in queue).");
+            alert(res.pushed_count + " customers pushed. " + res.skipped_count + " skipped (already active in queue).");
         }
     } catch(err) {
         alert("Error pushing to CRM: " + err.message);

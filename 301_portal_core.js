@@ -18,7 +18,7 @@ window.limitReasonD = "";
 window.limitReasonE = "";
 
 (function () {
-  var APP_VERSION = "1794385993"; // Bumped version for new PG rollout
+  var APP_VERSION = "1796436728"; // Bumped version for new PG rollout
   var savedVersion = localStorage.getItem('wowdrops_app_version');
   if (savedVersion !== APP_VERSION) {
     localStorage.setItem('wowdrops_app_version', APP_VERSION);
@@ -30,11 +30,8 @@ window.limitReasonE = "";
 
 window.loadSystemSetupConfig = async function() {
     try {
-        const { data, error } = await window.supabase1.from('setup').select('key, value');
-        if (error || !data) return;
-
-        const config = {};
-        data.forEach(row => config[row.key] = row.value);
+        const { data: config, error } = await window.supabase1.rpc('rpc_301_get_setup');
+        if (error || !config) return;
 
         if (config['admin_gas_webhook_url']) window.GAS_WEBHOOK_URL = config['admin_gas_webhook_url'];
 
@@ -45,7 +42,7 @@ window.loadSystemSetupConfig = async function() {
             }
         }
     } catch (e) {
-        console.error("Failed to load setup config:", e);
+        console.error("Failed to load setup config securely:", e);
     }
 };
 
@@ -65,12 +62,19 @@ window.onload = async function () {
   // --- NEW: FETCH CONFIGS BEFORE BOOTING ---
   await window.loadSystemSetupConfig();
   var savedSession = localStorage.getItem('wowdrops_customer_session');
-  if (savedSession) {
+  var sessionToken = localStorage.getItem('wowdrops_session_token'); // NEW: Check for secure token
+  
+  // Only auto-login if BOTH the data and the secure token exist
+  if (savedSession && sessionToken) {
     activeUserSession = JSON.parse(savedSession);
     updateHeaderDisplays();
     showDashboardSkeletons();
     switchView('view-dashboard');
     refreshCustomerSessionData(activeUserSession.cpn);
+  } else if (savedSession) {
+    // SILENT CLEANUP: If they have an old unauthenticated session, wipe it silently.
+    // They will just stay on the login screen naturally. No alerts.
+    localStorage.removeItem('wowdrops_customer_session');
   }
   if (typeof checkForPaymentRedirect === "function") checkForPaymentRedirect();
 

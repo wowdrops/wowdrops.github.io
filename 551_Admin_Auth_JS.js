@@ -36,10 +36,18 @@ window.hasWriteAccess = function (tabName) {
     return !readOnlyList.includes(tabName);
 };
 
-window.loadSystemSetupConfig = async function() {
+window._workspaceInitCache = null;
+
+window.loadSystemSetupConfig = async function(prefetchedSetup) {
     try {
-        const { data, error } = await window.supabase1.from('setup').select('key, value');
-        if (error || !data) return;
+        var data = prefetchedSetup;
+        if (!data) {
+            const token = localStorage.getItem('wowdrops_admin_token');
+            if (!token) return;
+            const { data: res } = await window.supabase1.rpc('rpc_501_get_workspace_init', { p_session_token: token });
+            if (!res || !res.success) return;
+            data = res.setup || [];
+        }
 
         const config = {};
         data.forEach(row => config[row.key] = row.value);
@@ -80,21 +88,20 @@ window.hashPassword = async function (password) {
 
 window.verifyLiveUserStatus = async function () {
     if (!window.activeAdminSession || !window.activeAdminSession.username) return true;
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) {
+        window.logoutAdmin("Session token missing. Please sign in again.");
+        return false;
+    }
     try {
-        const { data: userData, error } = await window.supabase1
-            .from('users')
-            .select('status, app_roles')
-            .eq('username', window.activeAdminSession.username)
-            .maybeSingle();
+        const { data: res, error } = await window.supabase1.rpc('rpc_501_verify_session', {
+            p_session_token: token
+        });
 
-        if (error || !userData) return true;
+        if (error) return true; // Network glitch tolerance
 
-        var currentStatus = String(userData.status || 'ACTIVE').toUpperCase();
-        var appRoles = userData.app_roles || {};
-        var adminRolesArray = appRoles['ADMIN'] || [];
-
-        if (currentStatus !== 'ACTIVE' || adminRolesArray.length === 0) {
-            window.logoutAdmin("Session terminated: Your account has been marked INACTIVE or permissions were revoked.");
+        if (!res || !res.success) {
+            window.logoutAdmin("Session terminated: Your session expired, account was marked INACTIVE, or permissions were revoked.");
             return false;
         }
         return true;
@@ -126,7 +133,6 @@ window.assertWorkspaceDeployment = async function () {
 
     window.startSessionHeartbeat();
     await window.applyRolePermissions();
-    await window.loadSystemSetupConfig(); // <-- FETCHES VARIABLES BEFORE UI LOADS
 
     if (typeof checkAdminNotificationStatus === 'function') {
         checkAdminNotificationStatus();
@@ -147,16 +153,26 @@ window.assertWorkspaceDeployment = async function () {
 
 window.applyRolePermissions = async function () {
     if (!window.activeAdminSession) return;
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return;
+
     var allowed = window.activeAdminSession.allowedTabs || [];
     var isSuper = allowed.includes("ALL");
 
-    const [menusRes, pagesRes] = await Promise.all([
-        window.supabase1.from('sys_menus').select('*').eq('module_name', 'ADMIN'),
-        window.supabase1.from('sys_pages').select('*').eq('module_name', 'ADMIN')
-    ]);
+    const { data: initRes, error } = await window.supabase1.rpc('rpc_501_get_workspace_init', {
+        p_session_token: token
+    });
 
-    window.sysPagesMap = pagesRes.data || [];
-    var menus = (menusRes.data || []).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.id - b.id);
+    if (error || !initRes || !initRes.success) {
+        console.error("Workspace init failed:", error || initRes?.error);
+        return;
+    }
+
+    // Hydrate system setup config from the same RPC call!
+    await window.loadSystemSetupConfig(initRes.setup || []);
+
+    window.sysPagesMap = initRes.pages || [];
+    var menus = (initRes.menus || []).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.id - b.id);
     var sidebarPages = window.sysPagesMap.filter(p => p.show_in_sidebar === true).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || (a.page_title || '').localeCompare(b.page_title || ''));
 
     var navContainer = document.querySelector('#app-sidebar nav');
@@ -201,7 +217,7 @@ window.applyRolePermissions = async function () {
         if (directPages.length > 0 || subMenuHtml !== "") {
             var isFirstOpen = index === 0 ? "open" : "";
             var isFirstRotate = index === 0 ? "rotate-180" : "";
-            var defaultMainIcon = '<svg class="w-5 h-5 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012-2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012-2h-2a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012-2h-2a2 2 0 01-2-2v-2z"></path></svg>';
+            var defaultMainIcon = '<svg class="w-5 h-5 shrink-0 text-slate-500 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path></svg>';
             
             html += `
             <div>
@@ -543,22 +559,22 @@ window.backToLoginState = function () {
 window.logoutAdmin = async function (customMsg) {
     if (window._sessionHeartbeatTimer) clearInterval(window._sessionHeartbeatTimer);
 
-    // NEW: Delete device token on logout
-    if (window.activeAdminSession && window.activeAdminSession.username) {
-        const deviceId = localStorage.getItem('wowdrops_admin_device_id');
-        if (deviceId) {
-            try {
-                await window.supabase1
-                    .from('push_subscriptions_admin')
-                    .delete()
-                    .eq('username', window.activeAdminSession.username)
-                    .eq('device_id', deviceId);
-            } catch(e) { console.error("Logout push cleanup failed", e); }
+    const token = localStorage.getItem('wowdrops_admin_token');
+    const deviceId = localStorage.getItem('wowdrops_admin_device_id');
+
+    if (token) {
+        try {
+            await window.supabase1.rpc('rpc_501_logout', {
+                p_session_token: token,
+                p_device_id: deviceId || null
+            });
+        } catch (e) {
+            console.error("Logout session cleanup failed", e);
         }
     }
 
-
     localStorage.removeItem('wowdrops_admin_session_payload');
+    localStorage.removeItem('wowdrops_admin_token');
     window.activeAdminSession = null;
 
     history.replaceState(null, null, ' ');
@@ -584,11 +600,18 @@ window.handleAdminLogin = async function () {
     
     try {
         const inputHash = await window.hashPassword(pass);
-        
-        // --- NEW: SECURE RPC CALL ---
-        const { data: result, error } = await window.supabase1.rpc('authenticate_user_secure', {
+
+        var deviceId = localStorage.getItem('wowdrops_admin_device_id');
+        if (!deviceId) {
+            deviceId = crypto.randomUUID ? crypto.randomUUID() : 'admin_dev_' + Math.random().toString(36).substring(2) + '_' + Date.now();
+            localStorage.setItem('wowdrops_admin_device_id', deviceId);
+        }
+
+        // --- ZERO-TRUST RPC CALL ---
+        const { data: result, error } = await window.supabase1.rpc('rpc_501_login', {
             p_username: id,
             p_password_hash: inputHash,
+            p_device_id: deviceId,
             p_module: 'ADMIN'
         });
 
@@ -600,11 +623,9 @@ window.handleAdminLogin = async function () {
             
             if (result.error === 'REQUIRES_SETUP') {
                 window.openForgotPasswordView();
-                document.getElementById('otp-step-1').classList.add('hidden');
-                document.getElementById('otp-step-2').classList.remove('hidden');
                 document.getElementById('first-time-notice').classList.remove('hidden');
                 document.getElementById('reset-email').value = result.mail_id;
-                return window.showNotif(document.getElementById('reset-msg'), "Account initialization caught. Setup access via OTP verification.", true);
+                return window.showNotif(document.getElementById('reset-msg'), "Account initialization caught. Click 'Send OTP Code' to setup your password.", true);
             }
             if (result.error === 'ACCOUNT_INACTIVE') return window.showNotif(errBox, "Access Denied: Your account is currently INACTIVE.", false);
             if (result.error === 'NO_ROLE_ASSIGNED') return window.showNotif(errBox, "Access Denied: No Admin Portal roles assigned.", false);
@@ -612,47 +633,21 @@ window.handleAdminLogin = async function () {
             return window.showNotif(errBox, "Invalid Username or Password.", false);
         }
 
-        // --- SUCCESS! BUILD ADMIN SESSION ---
-        const adminRolesArray = result.module_roles; // Example: ["Super Admin", "Manager"]
-        const isSuper = adminRolesArray.includes("Super Admin");
-
-        // Fetch Page Permissions based on roles (Safe to do client-side as it only reads sys_role_permissions)
-        const { data: perms } = await window.supabase1
-            .from('sys_role_permissions')
-            .select('page_id, can_edit')
-            .eq('module_name', 'ADMIN')
-            .in('role_name', adminRolesArray);
-
-        var allowedTabs = [];
-        var readOnlyTabs = [];
-
-        if (isSuper) {
-            allowedTabs = ["ALL"];
-        } else {
-            (perms || []).forEach(p => {
-                if (!allowedTabs.includes(p.page_id)) allowedTabs.push(p.page_id);
-                if (!p.can_edit && !readOnlyTabs.includes(p.page_id)) readOnlyTabs.push(p.page_id);
-                if (p.can_edit) readOnlyTabs = readOnlyTabs.filter(pageId => pageId !== p.page_id);
-            });
-        }
+        // --- SUCCESS! SAVE SESSION TOKEN & BUILD ADMIN SESSION ---
+        localStorage.setItem('wowdrops_admin_token', result.session_token);
 
         window.activeAdminSession = {
             id: result.id,
             username: result.username,
-            roles: adminRolesArray,
+            roles: result.module_roles || [],
             mailid: result.mail_id,
-            allowedTabs: allowedTabs,
-            readOnlyTabs: readOnlyTabs
+            allowedTabs: result.allowed_tabs || [],
+            readOnlyTabs: result.readonly_tabs || []
         };
 
         document.getElementById('btn-login').innerText = "Sign In";
         localStorage.setItem('wowdrops_admin_session_payload', JSON.stringify(window.activeAdminSession));
         window.assertWorkspaceDeployment();
-
-        // NEW: Trigger notification check after login
-        if (typeof checkAdminNotificationStatus === 'function') {
-            checkAdminNotificationStatus();
-        }
 
     } catch (err) {
         document.getElementById('btn-login').innerText = "Sign In";
@@ -667,24 +662,27 @@ window.requestOTP = async function () {
 
     document.getElementById('btn-otp').innerText = "Sending Code...";
     try {
-        //const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        //const expiry = new Date(new Date().getTime() + (10 * 60 * 1000)).toISOString();
         const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const expiryMins = window.adminOtpExpiryMins || 10;
-        const expiry = new Date(new Date().getTime() + (expiryMins * 60 * 1000)).toISOString();
 
-        const { error } = await window.supabase1
-            .from('users')
-            .update({ otp: otp, otp_expiry: expiry })
-            .eq('mail_id', mail);
+        const { data: res, error } = await window.supabase1.rpc('rpc_502_request_otp', {
+            p_email: mail,
+            p_otp: otp
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            document.getElementById('btn-otp').innerText = "Send OTP Code";
+            return window.showNotif(msgBox, res?.error || "Registered email not found.", false);
+        }
 
-        await fetch(window.GAS_WEBHOOK_URL, {
-            method: 'POST',
-            body: JSON.stringify({ email: mail, otp: otp }),
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' }
-        });
+        const webhookUrl = res.webhook_url || window.GAS_WEBHOOK_URL;
+        if (webhookUrl) {
+            await fetch(webhookUrl, {
+                method: 'POST',
+                body: JSON.stringify({ email: res.mail_id, otp: otp }),
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+            });
+        }
 
         document.getElementById('btn-otp').innerText = "Send OTP Code";
         document.getElementById('otp-step-1').classList.add('hidden');
@@ -707,29 +705,23 @@ window.confirmPasswordReset = async function () {
 
     document.getElementById('btn-reset').innerText = "Configuring...";
     try {
-        const { data: userData, error } = await window.supabase1
-            .from('users')
-            .select('otp, otp_expiry')
-            .eq('mail_id', email)
-            .maybeSingle();
-
-        if (error || !userData) throw new Error("User record not found.");
-
-        if (new Date() > new Date(userData.otp_expiry)) {
-            return window.showNotif(msgBox, "OTP verification code has expired.", false);
-        }
-        if (String(userData.otp).trim() !== otp) {
-            return window.showOpenNotice ? window.showOpenNotice() : window.showNotif(msgBox, "Invalid OTP code entered.", false);
-        }
-
         const hashedPass = await window.hashPassword(pass);
-        const { error: updateErr } = await window.supabase1
-            .from('users')
-            .update({ password_hash: hashedPass, otp: null, otp_expiry: null })
-            .eq('mail_id', email);
+
+        const { data: res, error } = await window.supabase1.rpc('rpc_502_reset_password', {
+            p_email: email,
+            p_otp: otp,
+            p_new_password_hash: hashedPass
+        });
 
         document.getElementById('btn-reset').innerText = "Apply Password";
-        if (updateErr) throw updateErr;
+        if (error) throw error;
+
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_OTP') {
+                return window.showOpenNotice ? window.showOpenNotice() : window.showNotif(msgBox, "Invalid OTP code entered.", false);
+            }
+            return window.showNotif(msgBox, res?.error || "Password reset failed.", false);
+        }
 
         window.showNotif(msgBox, "Password configured successfully!", true);
         setTimeout(window.backToLoginState, 2200);
@@ -836,9 +828,12 @@ window.initAdminAuth = function () {
     window.initUIPreferences(); 
 
     var storedSession = localStorage.getItem('wowdrops_admin_session_payload');
-    if (storedSession) {
+    var storedToken = localStorage.getItem('wowdrops_admin_token');
+    if (storedSession && storedToken) {
         window.activeAdminSession = JSON.parse(storedSession);
         window.assertWorkspaceDeployment(); // Note: NO 'await' here.
+    } else if (storedSession && !storedToken) {
+        localStorage.removeItem('wowdrops_admin_session_payload');
     }
 
     var today = new Date();

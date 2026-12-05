@@ -72,21 +72,17 @@ async function subscribeUserToPush() {
     if (token) {
       const deviceId = getDeviceId();
 
-      const { error } = await window.supabase1
-        .from('push_subscriptions')
-        .upsert({
-          cpn_no: activeUserSession.cpn,
-          device_id: deviceId,
-          subscription_json: { token: token },
-          last_active: new Date().toISOString()
-        }, { onConflict: 'cpn_no, device_id' });
-
-      if (error) {
-        console.error("Database Error:", error);
-        alert("Failed to save registration to database.");
+      const tokenStr = localStorage.getItem('wowdrops_session_token');
+      const { data: res, error } = await window.supabase1.rpc('rpc_305_manage_push', {
+          p_session_token: tokenStr,
+          p_device_id: deviceId,
+          p_sub_json: { token: token },
+          p_action: 'UPSERT'
+      });
+      if (error || !res.success) {
+        alert("Failed to save registration securely.");
         return;
       }
-
       alert("✅ Daily alerts successfully enabled on this device!");
     }
 
@@ -106,21 +102,13 @@ async function checkNotificationStatus() {
   const deviceId = getDeviceId();
 
   try {
-    const { data, error } = await window.supabase1
-      .from('push_subscriptions')
-      .select('id')
-      .eq('cpn_no', activeUserSession.cpn)
-      .eq('device_id', deviceId)
-      .maybeSingle();
-
-    if (data) {
-      // Device is registered, just update the last_active time silently
-      await window.supabase1
-        .from('push_subscriptions')
-        .update({ last_active: new Date().toISOString() })
-        .eq('id', data.id);
-      return;
-    }
+    const tokenStr = localStorage.getItem('wowdrops_session_token');
+    await window.supabase1.rpc('rpc_305_manage_push', { 
+        p_session_token: tokenStr, 
+        p_device_id: deviceId, 
+        p_sub_json: null, 
+        p_action: 'PING' 
+    });
   } catch (err) {
     console.error("Push status check failed:", err);
   }

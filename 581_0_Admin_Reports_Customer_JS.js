@@ -4,26 +4,30 @@ window.crFilteredData = [];
 window.crCurrentReportType = '';
 
 window.loadCustomerAnalyticsData = async function (filterArg) {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var tb = document.getElementById('rpt-cust-tbody');
   tb.innerHTML = "<tr><td colspan='6' class='px-6 py-12 text-center text-slate-400 dark:text-slate-500 font-bold text-2xl animate-pulse transition-colors'>Fetching Database...</td></tr>";
   
   try {
-      const supa = window.supabase1;
-      
       var thirtyDaysAgoDate = new Date();
       thirtyDaysAgoDate.setDate(thirtyDaysAgoDate.getDate() - 30);
       var thirtyDaysAgoStr = thirtyDaysAgoDate.toISOString();
 
-      const [custRes, logsRes] = await Promise.all([
-          supa.from('ac_customers').select('*').order('created_at', {ascending: false}),
-          supa.from('crm_dormant_call_logs').select('*').gte('created_at', thirtyDaysAgoStr).order('created_at', {ascending: false})
-      ]);
+      const { data: res, error } = await window.supabase1.rpc('rpc_581_0_get_customer_analytics', {
+          p_session_token: token,
+          p_thirty_days_ago: thirtyDaysAgoStr
+      });
 
-      if (custRes.error) throw custRes.error;
-      if (logsRes.error) throw logsRes.error;
+      if (error) throw error;
+      if (!res || !res.success) {
+          if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+          throw new Error(res?.error || "Failed to load customer analytics.");
+      }
       
-      window.crMasterData = custRes.data || [];
-      window.crLogsData = logsRes.data || [];
+      window.crMasterData = res.customers || [];
+      window.crLogsData = res.logs || [];
 
       var allStatuses = window.crMasterData.map(c => String(c.final_status || 'UNKNOWN').toUpperCase().trim());
       var uniqueStatuses = [...new Set(allStatuses)].filter(Boolean).sort();

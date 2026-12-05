@@ -33,22 +33,30 @@ window.initSalesCrudDates = function () {
 };
 
 window.loadSalesCrudData = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var start = document.getElementById('sc-flt-start').value;
   var end = document.getElementById('sc-flt-end').value;
   var tbody = document.getElementById('sales-crud-tbody');
   if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center py-12 text-indigo-500 animate-pulse font-black uppercase tracking-widest">Loading Sales Records...</td></tr>';
 
   try {
-    const { data, error } = await window.supabase1
-      .from('sales')
-      .select('*')
-      .gte('del_date', start)
-      .lte('del_date', end)
-      .order('id', { ascending: false });
+    const { data: res, error } = await window.supabase1.rpc('rpc_564_get_sales', {
+      p_session_token: token,
+      p_start_date: start,
+      p_end_date: end
+    });
 
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load sales.");
+    }
 
-    if (!data || data.length === 0) {
+    const data = res.data || [];
+
+    if (data.length === 0) {
       if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center py-12 text-slate-400 font-bold uppercase tracking-widest">No sales records found for this date range.</td></tr>';
       
       var resetEls = ['sum-records', 'sum-act-d', 'sum-act-e', 'sum-amount'];
@@ -151,17 +159,18 @@ window.calcSalesAmt = function () {
 
 window.fetchCpnDefaultRate = async function (cpn) {
   if (!cpn) return;
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return;
   try {
-    const { data, error } = await window.supabase1
-      .from('ac_customers')
-      .select('default_rate')
-      .eq('cpn_no', cpn.toUpperCase())
-      .maybeSingle();
+    const { data: res, error } = await window.supabase1.rpc('rpc_564_get_cpn_rate', {
+      p_session_token: token,
+      p_cpn_no: cpn.trim().toUpperCase()
+    });
 
     if (error) throw error;
-    if (data && data.default_rate) {
+    if (res && res.success && res.default_rate) {
       if (!document.getElementById('sc-uniqueNo').value) {
-        document.getElementById('sc-rate').value = data.default_rate;
+        document.getElementById('sc-rate').value = res.default_rate;
         window.calcSalesAmt();
       }
     }
@@ -197,6 +206,9 @@ window.editSalesRecord = function (index) {
 };
 
 window.submitSalesCrud = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var cpn = document.getElementById('sc-cpn').value.trim().toUpperCase();
   if (!cpn) {
       if (window.showToast) window.showToast("CPNNO is required to save.", "warning");
@@ -207,7 +219,7 @@ window.submitSalesCrud = async function () {
   btn.innerHTML = '<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> Saving...'; 
   btn.disabled = true;
 
-  var uniqueNo = document.getElementById('sc-uniqueNo').value;
+  var existingUniqueNo = document.getElementById('sc-uniqueNo').value;
   var vjFull = Number(document.getElementById('sc-vjFull').value) || 0;
   var nvjFull = Number(document.getElementById('sc-nvjFull').value) || 0;
   var vjEmp = Number(document.getElementById('sc-vjEmp').value) || 0;
@@ -217,8 +229,6 @@ window.submitSalesCrud = async function () {
   var actD = vjFull + nvjFull;
   var actE = vjEmp + nvjEmp;
   var amount = actD * rate;
-
-  var currentUser = window.activeAdminSession ? window.activeAdminSession.username : 'ADMIN';
 
   var payload = {
     cpn_no: cpn,
@@ -232,28 +242,28 @@ window.submitSalesCrud = async function () {
     act_d_vj: vjFull,
     act_d_nvj: nvjFull,
     act_e_vj: vjEmp,
-    act_e_nvj: nvjEmp,
-    delivery_entered_at: new Date().toISOString(),
-    delivery_entered_by: currentUser
+    act_e_nvj: nvjEmp
   };
 
   try {
-    if (uniqueNo) {
-      const { error } = await window.supabase1.from('sales').update(payload).eq('unique_no', uniqueNo);
-      if (error) throw error;
-      if (window.showToast) window.showToast("Sales record updated successfully.", "success");
-    } else {
+    if (!existingUniqueNo) {
       var timeStamp = new Date();
-      var newUniqueNo = "SALES_" + timeStamp.getFullYear() + String(timeStamp.getMonth() + 1).padStart(2, '0') + String(timeStamp.getDate()).padStart(2, '0') + timeStamp.getHours() + timeStamp.getMinutes() + timeStamp.getSeconds() + "_0_" + Math.random().toString().replace(".", "_");
-
-      payload.unique_no = newUniqueNo;
-      payload.order_entered_at = payload.delivery_entered_at;
-      payload.order_entered_by = currentUser;
-
-      const { error } = await window.supabase1.from('sales').insert([payload]);
-      if (error) throw error;
-      if (window.showToast) window.showToast("New Sales entry created successfully.", "success");
+      payload.unique_no = "SALES_" + timeStamp.getFullYear() + String(timeStamp.getMonth() + 1).padStart(2, '0') + String(timeStamp.getDate()).padStart(2, '0') + timeStamp.getHours() + timeStamp.getMinutes() + timeStamp.getSeconds() + "_0_" + Math.random().toString().replace(".", "_");
     }
+
+    const { data: res, error } = await window.supabase1.rpc('rpc_564_save_sales', {
+      p_session_token: token,
+      p_unique_no: existingUniqueNo || null,
+      p_payload: payload
+    });
+
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Save sales failed.");
+    }
+
+    if (window.showToast) window.showToast(existingUniqueNo ? "Sales record updated successfully." : "New Sales entry created successfully.", "success");
 
     if(typeof window.closeModal === 'function') window.closeModal('sales-crud-modal');
     else document.getElementById('sales-crud-modal').classList.add('hidden');
@@ -268,11 +278,22 @@ window.submitSalesCrud = async function () {
 };
 
 window.deleteSalesRecord = async function (uniqueNo) {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (!confirm("Are you sure you want to delete this sales entry?")) return;
 
   try {
-    const { error } = await window.supabase1.from('sales').delete().eq('unique_no', uniqueNo);
+    const { data: res, error } = await window.supabase1.rpc('rpc_564_delete_sales', {
+      p_session_token: token,
+      p_unique_no: uniqueNo
+    });
+
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Delete failed.");
+    }
 
     window.loadSalesCrudData();
     if (window.showToast) window.showToast("Record deleted successfully.", "success");

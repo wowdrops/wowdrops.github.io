@@ -55,18 +55,27 @@ function buildTBody(id, text) {
 }
 
 window.loadOrdersData = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   window.startLiveOrdTimer('Syncing');
   var tb = buildTBody('orders-tbody', "Syncing live orders from Supabase...");
   
   try {
-    const { data: ordersData, error: ordersErr } = await window.supabase1
-      .from('orders')
-      .select('*')
-      .order('id', { ascending: false }); 
+    const { data: res, error: ordersErr } = await window.supabase1.rpc('rpc_580_6_get_live_orders', {
+      p_session_token: token
+    });
 
     if (ordersErr) throw ordersErr;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load orders.");
+    }
 
-    if (!ordersData || ordersData.length === 0) {
+    const ordersData = res.orders || [];
+    const custData = res.customers || [];
+
+    if (ordersData.length === 0) {
       window.stopLiveOrdTimer('Loaded', false);
       document.getElementById('liveord-tot-d').innerText = "0";
       document.getElementById('liveord-tot-e').innerText = "0";
@@ -77,16 +86,8 @@ window.loadOrdersData = async function () {
       return;
     }
 
-    const uniqueCpns = [...new Set(ordersData.map(r => r.cpn_no))].filter(Boolean);
-    const { data: custData, error: custErr } = await window.supabase1
-      .from('ac_customers')
-      .select('cpn_no, poc1')
-      .in('cpn_no', uniqueCpns);
-      
-    if (custErr) throw custErr;
-
     let custMap = {};
-    (custData || []).forEach(c => custMap[c.cpn_no] = c.poc1);
+    custData.forEach(c => { if (c.cpn_no) custMap[c.cpn_no.toUpperCase()] = c.poc1; });
 
     var h = '';
     var totD = 0, totE = 0, totP = 0, totR = 0, totAmt = 0;

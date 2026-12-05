@@ -12,6 +12,9 @@ window.openCustomer360 = async function(cpn, isInline = false) {
   if (!cpn) return;
   cpn = cpn.trim().toUpperCase();
 
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var targetId = isInline ? 'crm-inline-profile' : 'modal-360-content';
   var container = document.getElementById(targetId);
   
@@ -21,7 +24,6 @@ window.openCustomer360 = async function(cpn, isInline = false) {
       if (typeof window.toggleScrollLock === 'function') window.toggleScrollLock(true);
   }
 
-  // Skeleton Loader with Dark Mode classes
   if (container) {
     container.innerHTML = `
       <div class="p-6 bg-slate-100 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl animate-pulse h-32 transition-colors"></div>
@@ -42,21 +44,22 @@ window.openCustomer360 = async function(cpn, isInline = false) {
   }
 
   try {
-    // 1. Fetch all data concurrently including the new notification_logs
-    let [profRes, outRes, ordRes, delRes, salesRes, paysRes, logsRes, notiRes] = await Promise.all([
-        window.supabase1.from('ac_customers').select('*').eq('cpn_no', cpn).maybeSingle(),
-        window.supabase1.from('v_customer_outstanding').select('current_balance, cans').eq('cpn_no', cpn).maybeSingle(),
-        window.supabase1.from('orders').select('*').eq('cpn_no', cpn).maybeSingle(),
-        window.supabase1.from('deliveries').select('*').eq('cpn_no', cpn).order('created_at', {ascending: false}).limit(1).maybeSingle(),
-        window.supabase1.from('sales').select('del_date, act_d, act_e, amount').eq('cpn_no', cpn).order('del_date', {ascending: false}).limit(5),
-        window.supabase1.from('pays').select('payment_date, mode, amount').eq('cpn_no', cpn).order('payment_date', {ascending: false}).limit(5),
-        window.supabase1.from('crm_dormant_call_logs').select('*').eq('cpn_no', cpn).order('last_updated', {ascending: false}).limit(5),
-        window.supabase1.from('notification_logs').select('*').eq('cpn_no', cpn).order('created_at', {ascending: false}).limit(5)
-    ]);
+    const { data: res, error } = await window.supabase1.rpc('rpc_566_get_customer_360', {
+        p_session_token: token,
+        p_cpn_no: cpn
+    });
 
-    if (profRes.error || !profRes.data) throw new Error("Customer not found in Master DB");
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Customer not found in Master DB");
+    }
 
-    const pData = profRes.data;
+    const pData = res.profile;
+    const outData = res.outstanding;
+    const ordData = res.order;
+    const delData = res.delivery;
+
     const profile = {
         name: pData.poc1 || "Unknown", apt: pData.apartment || "-", blk: pData.block || "-", door: pData.door || "-", 
         phone: pData.con1 || "-", status: pData.final_status || "UNKNOWN", rate: pData.default_rate || 0, canDeposit: pData.can_deposit || 0
@@ -72,32 +75,31 @@ window.openCustomer360 = async function(cpn, isInline = false) {
     }
 
     const liveData = { 
-        outstanding: outRes.data ? (Number(outRes.data.current_balance) || 0) : 0, 
-        cansHeld: outRes.data ? (Number(outRes.data.cans) || 0) : 0 
+        outstanding: outData ? (Number(outData.current_balance) || 0) : 0, 
+        cansHeld: outData ? (Number(outData.cans) || 0) : 0 
     };
     
-    const activeOrder = (ordRes && ordRes.data) ? {
-        date: window.format360Date(ordRes.data.order_entered_at || ordRes.data.created_at),
-        d: ordRes.data.ord_d || 0, e: ordRes.data.ord_e || 0, p: ordRes.data.pending_qty || 0,
-        r: ordRes.data.replace_qty || 0, amt: ordRes.data.amount || 0, cmt: ordRes.data.order_comment || ""
+    const activeOrder = (ordData) ? {
+        date: window.format360Date(ordData.order_entered_at || ordData.created_at),
+        d: ordData.ord_d || 0, e: ordData.ord_e || 0, p: ordData.pending_qty || 0,
+        r: ordData.replace_qty || 0, amt: ordData.amount || 0, cmt: ordData.order_comment || ""
     } : null;
 
-    const activeDelivery = (delRes && delRes.data && delRes.data.status === 'NEW') ? {
-        date: window.format360Date(delRes.data.del_date || delRes.data.order_date || delRes.data.created_at),
-        d: delRes.data.ord_d || 0, e: delRes.data.ord_e || 0, p: delRes.data.pending_qty || 0,
-        r: delRes.data.replace_qty || 0, amt: (Number(delRes.data.ord_d) || 0) * (Number(delRes.data.rate) || 0), cmt: delRes.data.delivery_comment || delRes.data.order_comment || ""
+    const activeDelivery = (delData && delData.status === 'NEW') ? {
+        date: window.format360Date(delData.del_date || delData.order_date || delData.created_at),
+        d: delData.ord_d || 0, e: delData.ord_e || 0, p: delData.pending_qty || 0,
+        r: delData.replace_qty || 0, amt: (Number(delData.ord_d) || 0) * (Number(delData.rate) || 0), cmt: delData.delivery_comment || delData.order_comment || ""
     } : null;
 
-    const salesArr = (salesRes.data || []).map(s => ({ date: window.format360Date(s.del_date), actD: s.act_d, actE: s.act_e, amt: s.amount }));
-    const paysArr = (paysRes.data || []).map(p => ({ date: window.format360Date(p.payment_date), mode: p.mode, amt: p.amount }));
+    const salesArr = (res.sales || []).map(s => ({ date: window.format360Date(s.del_date), actD: s.act_d, actE: s.act_e, amt: s.amount }));
+    const paysArr = (res.pays || []).map(p => ({ date: window.format360Date(p.payment_date), mode: p.mode, amt: p.amount }));
 
-    const logsArr = (logsRes.data || []).map(l => ({
+    const logsArr = (res.logs || []).map(l => ({
         date: window.format360Date(l.last_updated), status: l.call_status || 'Pending', actionBy: l.action_taken_by || 'System',
         prevStatus: l.previous_customer_status || "-", newStatus: l.new_customer_status || "-", reason: l.reason_for_dormancy || "-", remark: l.telecaller_feedback || "-", lastUpdated: window.format360Date(l.last_updated)
     }));
 
-    // Map Notification Logs
-    const notiArr = (notiRes.data || []).map(n => ({
+    const notiArr = (res.notifications || []).map(n => ({
         date: window.format360Date(n.created_at), channel: String(n.channel).toUpperCase(), type: n.message_type || "-",
         status: String(n.status).toUpperCase(), cost: Number(n.estimated_cost || 0)
     }));

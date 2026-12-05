@@ -7,6 +7,9 @@ window.activeEditPart = null;
 window.wizardCurrentStep = 1;
 
 window.loadMasterCustomers = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var addBtn = document.getElementById('btnMasterCustomerAddNew');
   if (addBtn) {
       if (!window.hasWriteAccess('master-customer')) addBtn.classList.add('hidden');
@@ -20,13 +23,20 @@ window.loadMasterCustomers = async function () {
   if(listContainer) listContainer.innerHTML = '';
   
   try {
-    const { data: setupData } = await window.supabase1.from('setup').select('value').eq('key', 'final_status_options').maybeSingle();
-    if (setupData && setupData.value) {
-        window.dynamicStatuses = setupData.value.split(',').map(s => s.trim());
+    const { data: res, error } = await window.supabase1.rpc('rpc_561_get_master_customers', {
+      p_session_token: token
+    });
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load customers.");
     }
 
-    const { data: custData, error } = await window.supabase1.from('ac_customers').select('*').order('id', { ascending: false });
-    if (error) throw error;
+    if (res.status_options) {
+        window.dynamicStatuses = res.status_options.split(',').map(s => s.trim().toUpperCase());
+    }
+
+    const custData = res.customers || [];
 
     window.masterCustomerData = custData.map(d => ({
       sno: d.id,
@@ -354,30 +364,21 @@ window.updateWizardUI = function () {
 };
 
 window.submitNewCustomer = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var advance = parseFloat(document.getElementById('add-advance').value);
   var btn = document.getElementById('wiz-btn-save'); 
   btn.innerHTML = '<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg> Saving...'; 
   btn.disabled = true;
   
   try {
-    var con1 = document.getElementById('add-con1').value.trim();
-    if (con1) {
-      const { data: dupCheck } = await window.supabase1.from('ac_customers').select('cpn_no').eq('con1', con1).limit(1);
-      if (dupCheck && dupCheck.length > 0) throw new Error("Duplicate Alert: Contact number " + con1 + " is already registered to " + dupCheck[0].cpn_no + ".");
-    }
-
-    const { data: maxCust } = await window.supabase1.from('ac_customers').select('id').order('id', { ascending: false }).limit(1);
-    let nextId = (maxCust && maxCust.length > 0) ? maxCust[0].id + 1 : 1;
-    let newCpn = "CPN" + nextId;
-
     const payload = {
-      id: nextId,
-      cpn_no: newCpn,
       apartment: document.getElementById('add-apt').value,
       block: document.getElementById('add-blk').value,
       door: document.getElementById('add-door').value,
       poc1: document.getElementById('add-poc1').value,
-      con1: con1,
+      con1: document.getElementById('add-con1').value.trim(),
       poc2: document.getElementById('add-poc2').value,
       mail_id: document.getElementById('add-email').value,
       pay_type: document.getElementById('add-paytype').value,
@@ -387,17 +388,21 @@ window.submitNewCustomer = async function () {
       can_deposit: advance,
       maximum_ord_d: document.getElementById('add-maxd').value,
       maximum_ord_e: document.getElementById('add-maxe').value,
-      overdue_waiver: document.getElementById('add-ow').value,
-      final_status: 'ACTIVE',
-      created_at: new Date().toISOString(),
-      created_by: window.activeAdminSession ? window.activeAdminSession.username : 'SYSTEM'
+      overdue_waiver: document.getElementById('add-ow').value
     };
 
-    const { error } = await window.supabase1.from('ac_customers').insert([payload]);
+    const { data: res, error } = await window.supabase1.rpc('rpc_561_create_customer', {
+      p_session_token: token,
+      p_payload: payload
+    });
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to create customer.");
+    }
 
     window.closeModal('modal-wizard'); 
-    if(window.showToast) window.showToast("Customer " + newCpn + " added successfully!", "success");
+    if(window.showToast) window.showToast("Customer " + res.new_cpn + " added successfully!", "success");
     window.loadMasterCustomers();
     
   } catch (err) {
@@ -469,6 +474,9 @@ window.openEditPart = function (cpn, partId) {
 };
 
 window.saveCustomerEdit = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var btn = document.getElementById('btn-save-edit'); 
   var payload = {};
   
@@ -508,13 +516,17 @@ window.saveCustomerEdit = async function () {
   btn.innerText = "Applying..."; btn.disabled = true;
   
   try {
-    if (window.activeEditPart === 1 && payload.con1) {
-      const { data: dupCheck } = await window.supabase1.from('ac_customers').select('cpn_no').eq('con1', payload.con1).neq('cpn_no', window.activeEditCPN).limit(1);
-      if (dupCheck && dupCheck.length > 0) throw new Error("Duplicate Alert: Contact number is already in use by " + dupCheck[0].cpn_no + ".");
-    }
-
-    const { error } = await window.supabase1.from('ac_customers').update(payload).eq('cpn_no', window.activeEditCPN);
+    const { data: res, error } = await window.supabase1.rpc('rpc_561_update_customer', {
+      p_session_token: token,
+      p_cpn_no: window.activeEditCPN,
+      p_part_id: window.activeEditPart,
+      p_payload: payload
+    });
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Update failed.");
+    }
     
     window.closeModal('modal-edit');
     if(window.showToast) window.showToast("Profile updated successfully.", "success");
@@ -552,10 +564,19 @@ window.triggerActionModal = function (actionType, cpn) {
 };
 
 window.executeRevoke = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var btn = document.getElementById('btn-action-confirm'); btn.innerText = "Revoking..."; btn.disabled = true;
   try {
-    const { error } = await window.supabase1.from('ac_customers').update({ password_hash: null }).eq('cpn_no', window.activeEditCPN);
+    const { data: res, error } = await window.supabase1.rpc('rpc_561_customer_action', {
+      p_session_token: token,
+      p_cpn_no: window.activeEditCPN,
+      p_action: 'REVOKE'
+    });
     if (error) throw error;
+    if (!res || !res.success) throw new Error(res?.error || "Revoke failed.");
+
     window.closeModal('modal-action');
     if(window.showToast) window.showToast("Password revoked successfully.", "success");
     window.loadMasterCustomers();
@@ -567,27 +588,21 @@ window.executeRevoke = async function () {
 };
 
 window.executeDelete = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var btn = document.getElementById('btn-action-confirm'); btn.innerText = "Validating..."; btn.disabled = true;
   try {
-    const cpn = window.activeEditCPN;
-
-    const { count: ordCount, error: ordErr } = await window.supabase1.from('orders').select('*', { count: 'exact', head: true }).eq('cpn_no', cpn);
-    if (ordCount > 0) throw new Error("Deletion blocked: Active entry found in orders.");
-
-    const { count: delCount } = await window.supabase1.from('deliveries').select('*', { count: 'exact', head: true }).eq('cpn_no', cpn);
-    if (delCount > 0) throw new Error("Deletion blocked: Active entry found in deliveries.");
-
-    const { count: salesCount } = await window.supabase1.from('sales').select('*', { count: 'exact', head: true }).eq('cpn_no', cpn);
-    if (salesCount > 0) throw new Error("Deletion blocked: Historical records exist in sales.");
-
-    const { count: paysCount } = await window.supabase1.from('pays').select('*', { count: 'exact', head: true }).eq('cpn_no', cpn);
-    if (paysCount > 0) throw new Error("Deletion blocked: Historical records exist in pays.");
-
-    const { error: delErr } = await window.supabase1.from('ac_customers').delete().eq('cpn_no', cpn);
-    if (delErr) throw delErr;
+    const { data: res, error } = await window.supabase1.rpc('rpc_561_customer_action', {
+      p_session_token: token,
+      p_cpn_no: window.activeEditCPN,
+      p_action: 'DELETE'
+    });
+    if (error) throw error;
+    if (!res || !res.success) throw new Error(res?.error || "Deletion blocked.");
 
     window.closeModal('modal-action');
-    if(window.showToast) window.showToast("Customer " + cpn + " successfully deleted.", "success");
+    if(window.showToast) window.showToast("Customer " + window.activeEditCPN + " successfully deleted.", "success");
     window.loadMasterCustomers();
   } catch (err) {
     if(window.showToast) window.showToast(err.message, "error");

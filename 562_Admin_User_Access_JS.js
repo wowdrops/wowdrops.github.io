@@ -78,6 +78,9 @@ window.RBAC_ICON_LIBRARY = [
 ];
 
 window.rbacLoadCurrentContext = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var moduleSelect = document.getElementById('rbac-module-select');
     window.rbacState.activeModule = moduleSelect ? moduleSelect.value : 'ADMIN';
     var modLabel = document.getElementById('rbac-modal-module-label');
@@ -86,25 +89,23 @@ window.rbacLoadCurrentContext = async function() {
     document.getElementById('rbac-loading').classList.remove('hidden');
     
     try {
-        const supa = window.supabase1;
         const mod = window.rbacState.activeModule;
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_get_rbac_context', {
+            p_session_token: token,
+            p_module: mod
+        });
 
-        const [usersRes, rolesRes, menusRes, pagesRes, permsRes] = await Promise.all([
-            supa.from('users').select('id, username, mail_id, phone, status, app_roles').order('username'),
-            supa.from('sys_roles').select('*').eq('module_name', mod).order('role_name'),
-            supa.from('sys_menus').select('*').eq('module_name', mod),
-            supa.from('sys_pages').select('*').eq('module_name', mod),
-            supa.from('sys_role_permissions').select('*').eq('module_name', mod)
-        ]);
-
-        if (usersRes.error) throw usersRes.error;
-        if (rolesRes.error) throw rolesRes.error;
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load RBAC context.");
+        }
         
-        window.rbacState.users = usersRes.data || [];
-        window.rbacState.roles = rolesRes.data || [];
-        window.rbacState.menus = (menusRes.data || []).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.id - b.id);
-        window.rbacState.pages = (pagesRes.data || []).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || (a.page_title || '').localeCompare(b.page_title || ''));
-        window.rbacState.permissions = permsRes.data || [];
+        window.rbacState.users = res.users || [];
+        window.rbacState.roles = res.roles || [];
+        window.rbacState.menus = (res.menus || []).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.id - b.id);
+        window.rbacState.pages = (res.pages || []).sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || (a.page_title || '').localeCompare(b.page_title || ''));
+        window.rbacState.permissions = res.permissions || [];
 
         window.rbacRenderUsers();
         window.rbacRenderRolesList();
@@ -180,6 +181,9 @@ window.rbacRenderUsers = function(searchTerm = "") {
 };
 
 window.rbacToggleUserStatus = async function(userId, currentStatus) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var u = window.rbacState.users.find(x => String(x.id) === String(userId));
     if (!u) return;
 
@@ -193,11 +197,12 @@ window.rbacToggleUserStatus = async function(userId, currentStatus) {
 
     try {
         document.getElementById('rbac-loading').classList.remove('hidden');
-        const { error } = await window.supabase1
-            .from('users')
-            .update({ status: nextStatus })
-            .eq('id', userId);
-        if (error) throw error;
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'TOGGLE_USER_STATUS',
+            p_payload: { id: Number(userId), status: nextStatus }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Status update failed");
 
         if(window.showToast) window.showToast(`User ${u.username} is now ${nextStatus}.`, "success");
         await window.rbacLoadCurrentContext();
@@ -246,7 +251,9 @@ window.rbacOpenUserModal = function(userId) {
 };
 
 window.rbacSaveUser = async function() {
-    var supa = window.supabase1;
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var id = window.rbacState.editingUserId;
     var mod = window.rbacState.activeModule;
     var uName = document.getElementById('rbac-modal-username').value.trim();
@@ -282,6 +289,7 @@ window.rbacSaveUser = async function() {
         appRoles[mod] = selectedRoles;
 
         var payload = {
+            id: id ? Number(id) : null,
             username: uName,
             status: uStatus,
             mail_id: email,
@@ -293,13 +301,12 @@ window.rbacSaveUser = async function() {
             payload.password_hash = await window.hashPassword(rawPass);
         }
 
-        if (id) {
-            const { error } = await supa.from('users').update(payload).eq('id', id);
-            if (error) throw error;
-        } else {
-            const { error } = await supa.from('users').insert([payload]);
-            if (error) throw error;
-        }
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'SAVE_USER',
+            p_payload: payload
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Save user failed");
 
         window.closeModal('rbac-user-modal');
         await window.rbacLoadCurrentContext();
@@ -311,16 +318,23 @@ window.rbacSaveUser = async function() {
 };
 
 window.rbacPromptNewRole = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var rName = prompt("Enter new Role Name (e.g. Sales Manager):");
     if (!rName || !rName.trim()) return;
     
     try {
         document.getElementById('rbac-loading').classList.remove('hidden');
-        const { error } = await window.supabase1.from('sys_roles').insert([{
-            role_name: rName.trim(),
-            module_name: window.rbacState.activeModule
-        }]);
-        if (error) throw error;
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'CREATE_ROLE',
+            p_payload: {
+                role_name: rName.trim(),
+                module_name: window.rbacState.activeModule
+            }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Create role failed");
         if(window.showToast) window.showToast("Role created.", "success");
         await window.rbacLoadCurrentContext();
     } catch(err) {
@@ -398,6 +412,9 @@ window._buildMatrixRows = function(groupName, pagesArray, rolePerms) {
 };
 
 window.rbacSavePermissions = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var rName = window.rbacState.selectedRoleForMatrix;
     var mod = window.rbacState.activeModule;
     if (!rName) {
@@ -407,12 +424,12 @@ window.rbacSavePermissions = async function() {
 
     document.getElementById('rbac-loading').classList.remove('hidden');
     
-    var payload = [];
+    var rowsPayload = [];
     var rows = document.querySelectorAll('.rbac-access-cb:checked');
     rows.forEach(cb => {
         var pId = cb.getAttribute('data-pid');
         var editCb = document.querySelector(`.rbac-edit-cb[data-pid="${pId}"]`);
-        payload.push({
+        rowsPayload.push({
             module_name: mod,
             role_name: rName,
             page_id: pId,
@@ -421,17 +438,16 @@ window.rbacSavePermissions = async function() {
     });
 
     try {
-        var supa = window.supabase1;
-        const { error: delErr } = await supa.from('sys_role_permissions')
-            .delete()
-            .eq('role_name', rName)
-            .eq('module_name', mod);
-        if (delErr) throw delErr;
-
-        if (payload.length > 0) {
-            const { error: insErr } = await supa.from('sys_role_permissions').insert(payload);
-            if (insErr) throw insErr;
-        }
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'SAVE_PERMISSIONS',
+            p_payload: {
+                role_name: rName,
+                module_name: mod,
+                rows: rowsPayload
+            }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Save permissions failed");
 
         await window.rbacLoadCurrentContext();
         window.rbacSelectRole(rName);
@@ -595,12 +611,15 @@ window.rbacResetMenuForm = function() {
 };
 
 window.rbacSaveMenu = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var editId = document.getElementById('rbac-edit-menu-id').value;
     var label = document.getElementById('rbac-new-menu-label').value.trim();
     var sortOrder = parseInt(document.getElementById('rbac-new-menu-sort').value, 10);
     if (isNaN(sortOrder)) sortOrder = 10;
-    var parent = document.getElementById('rbac-new-menu-parent').value || null;
-    var iconSvg = document.getElementById('rbac-new-menu-icon').value.trim() || null;
+    var parent = document.getElementById('rbac-new-menu-parent').value || "";
+    var iconSvg = document.getElementById('rbac-new-menu-icon').value.trim() || "";
     var mod = window.rbacState.activeModule;
 
     if (!label) {
@@ -608,23 +627,21 @@ window.rbacSaveMenu = async function() {
         return;
     }
 
-    var payload = {
-        module_name: mod,
-        menu_label: label,
-        sort_order: sortOrder,
-        parent_menu_id: parent ? Number(parent) : null,
-        icon_svg: iconSvg
-    };
-
     document.getElementById('rbac-loading').classList.remove('hidden');
     try {
-        if (editId) {
-            const { error } = await window.supabase1.from('sys_menus').update(payload).eq('id', editId);
-            if (error) throw error;
-        } else {
-            const { error } = await window.supabase1.from('sys_menus').insert([payload]);
-            if (error) throw error;
-        }
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'SAVE_MENU',
+            p_payload: {
+                edit_id: editId,
+                module_name: mod,
+                menu_label: label,
+                sort_order: sortOrder,
+                parent_menu_id: parent,
+                icon_svg: iconSvg
+            }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Save menu failed");
         
         window.rbacResetMenuForm();
         await window.rbacLoadCurrentContext();
@@ -637,6 +654,9 @@ window.rbacSaveMenu = async function() {
 };
 
 window.rbacDeleteMenu = async function(menuId) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var m = window.rbacState.menus.find(x => String(x.id) === String(menuId));
     if (!m) return;
 
@@ -656,8 +676,12 @@ window.rbacDeleteMenu = async function(menuId) {
 
     document.getElementById('rbac-loading').classList.remove('hidden');
     try {
-        const { error } = await window.supabase1.from('sys_menus').delete().eq('id', menuId);
-        if (error) throw error;
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'DELETE_MENU',
+            p_payload: { menu_id: Number(menuId) }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Delete menu failed");
 
         if (String(document.getElementById('rbac-edit-menu-id').value) === String(menuId)) {
             window.rbacResetMenuForm();
@@ -719,14 +743,17 @@ window.rbacResetPageForm = function() {
 };
 
 window.rbacSavePage = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var editPageId = document.getElementById('rbac-edit-page-mode').value;
     var pId = document.getElementById('rbac-new-page-id').value.trim().toLowerCase();
     var title = document.getElementById('rbac-new-page-title').value.trim();
-    var menuId = document.getElementById('rbac-new-page-menu').value || null;
+    var menuId = document.getElementById('rbac-new-page-menu').value || "";
     var sortOrder = parseInt(document.getElementById('rbac-new-page-sort').value, 10);
     if (isNaN(sortOrder)) sortOrder = 10;
-    var iconSvg = document.getElementById('rbac-new-page-icon').value.trim() || null;
-    var filePath = document.getElementById('rbac-new-page-filepath').value.trim() || null;
+    var iconSvg = document.getElementById('rbac-new-page-icon').value.trim() || "";
+    var filePath = document.getElementById('rbac-new-page-filepath').value.trim() || "";
     var vis = document.getElementById('rbac-new-page-visible').checked;
     var mod = window.rbacState.activeModule;
 
@@ -735,30 +762,24 @@ window.rbacSavePage = async function() {
         return;
     }
 
-    var payload = {
-        page_title: title,
-        menu_id: menuId ? Number(menuId) : null,
-        sort_order: sortOrder,
-        icon_svg: iconSvg,
-        file_path: filePath,
-        show_in_sidebar: vis
-    };
-
     document.getElementById('rbac-loading').classList.remove('hidden');
     try {
-        if (editPageId) {
-            const { error } = await window.supabase1
-                .from('sys_pages')
-                .update(payload)
-                .eq('page_id', editPageId)
-                .eq('module_name', mod);
-            if (error) throw error;
-        } else {
-            payload.page_id = pId;
-            payload.module_name = mod;
-            const { error } = await window.supabase1.from('sys_pages').insert([payload]);
-            if (error) throw error;
-        }
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'SAVE_PAGE',
+            p_payload: {
+                edit_page_id: editPageId,
+                page_id: pId,
+                module_name: mod,
+                page_title: title,
+                menu_id: menuId,
+                sort_order: sortOrder,
+                icon_svg: iconSvg,
+                file_path: filePath,
+                show_in_sidebar: vis
+            }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Save page failed");
         
         window.rbacResetPageForm();
         await window.rbacLoadCurrentContext();
@@ -771,6 +792,9 @@ window.rbacSavePage = async function() {
 };
 
 window.rbacDeletePage = async function(pageId) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var p = window.rbacState.pages.find(x => x.page_id === pageId);
     if (!p) return;
     var mod = window.rbacState.activeModule;
@@ -779,9 +803,12 @@ window.rbacDeletePage = async function(pageId) {
 
     document.getElementById('rbac-loading').classList.remove('hidden');
     try {
-        await window.supabase1.from('sys_role_permissions').delete().eq('page_id', pageId).eq('module_name', mod);
-        const { error } = await window.supabase1.from('sys_pages').delete().eq('page_id', pageId).eq('module_name', mod);
-        if (error) throw error;
+        const { data: res, error } = await window.supabase1.rpc('rpc_562_manage_rbac', {
+            p_session_token: token,
+            p_action: 'DELETE_PAGE',
+            p_payload: { page_id: pageId, module_name: mod }
+        });
+        if (error || !res || !res.success) throw new Error(error?.message || res?.error || "Delete page failed");
 
         if (document.getElementById('rbac-edit-page-mode').value === pageId) {
             window.rbacResetPageForm();

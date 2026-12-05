@@ -60,6 +60,9 @@ window.toggleSalesHistoryHeader = function() {
 };
 
 window.loadSalesData = async function () {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var startEl = document.getElementById('sales-start');
   var endEl = document.getElementById('sales-end');
   var targetCpnEl = document.getElementById('target-cpn');
@@ -70,7 +73,6 @@ window.loadSalesData = async function () {
 
   if (!start || !end) return alert("Please select both start and end dates.");
 
-  // SMART DATE AUTO-CORRECTION
   var dStart = new Date(start);
   var dEnd = new Date(end);
   var diffDays = Math.ceil((dEnd.getTime() - dStart.getTime()) / (1000 * 60 * 60 * 24));
@@ -94,12 +96,22 @@ window.loadSalesData = async function () {
   window.salesDisplayCount = 50;
 
   try {
-    let query = window.supabase1.from('sales').select('*').gte('del_date', start).lte('del_date', end).order('del_date', { ascending: false });
-    if (targetCpn) query = query.eq('cpn_no', targetCpn);
-    const { data: salesData, error: salesErr } = await query;
+    const { data: res, error: salesErr } = await window.supabase1.rpc('rpc_580_4_get_sales_history', {
+      p_session_token: token,
+      p_start_date: start,
+      p_end_date: end,
+      p_target_cpn: targetCpn
+    });
     if (salesErr) throw salesErr;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to fetch sales history.");
+    }
 
-    if (!salesData || salesData.length === 0) {
+    const salesData = res.sales || [];
+    const custData = res.customers || [];
+
+    if (salesData.length === 0) {
        window.stopShTimer('Fetched', false);
        tb.innerHTML = "<tr><td colspan='15' class='px-6 py-12 text-center font-bold text-slate-400 dark:text-slate-500 text-xl'>No sales found for this criteria.</td></tr>";
        ['rep-sales-d','rep-sales-e','rep-sales-rep','sh-tot-count'].forEach(id => document.getElementById(id).innerText = "0");
@@ -107,26 +119,21 @@ window.loadSalesData = async function () {
        return;
     }
 
-    const uniqueCpns = [...new Set(salesData.map(r => r.cpn_no))].filter(Boolean);
-    const { data: custData, error: custErr } = await window.supabase1.from('ac_customers')
-      .select('cpn_no, apartment, block, door, poc1, con1, final_status')
-      .in('cpn_no', uniqueCpns);
-    if (custErr) throw custErr;
-
     let custMap = {};
-    (custData || []).forEach(c => custMap[c.cpn_no] = c);
+    custData.forEach(c => { if (c.cpn_no) custMap[c.cpn_no.toUpperCase()] = c; });
 
     window.masterSalesData = salesData.map(row => {
-      let prof = custMap[row.cpn_no] || {};
+      let cpnKey = (row.cpn_no || "-").toUpperCase();
+      let prof = custMap[cpnKey] || {};
       return {
         uniqueNo: row.unique_no || String(row.id),
-        cpn: (row.cpn_no || "-").toUpperCase(),
+        cpn: cpnKey,
         delDate: window.formatSalesDate(row.del_date),
-        apt: prof.apartment || "-",
-        blk: prof.block || "-",
-        door: prof.door || "-",
-        name: prof.poc1 || "Unknown",
-        contact: prof.con1 || "-",
+        apt: prof.apartment || row.apartment || "-",
+        blk: prof.block || row.block || "-",
+        door: prof.door || row.door || "-",
+        name: prof.poc1 || row.name || "Unknown",
+        contact: prof.con1 || row.contact || "-",
         status: prof.final_status || "UNKNOWN",
         ordD: Number(row.ord_d) || 0,
         ordE: Number(row.ord_e) || 0,
@@ -136,12 +143,12 @@ window.loadSalesData = async function () {
         actDNVJ: Number(row.act_d_nvj) || 0,
         actEVJ: Number(row.act_e_vj) || 0,
         actENVJ: Number(row.act_e_nvj) || 0,
-        repQty: Number(row.rep_qty) || 0,
-        repVj: Number(row.rep_act_vj) || 0,
-        repNvj: Number(row.rep_act_nvj) || 0,
+        repQty: Number(row.rep_qty ?? row.replace_qty) || 0,
+        repVj: Number(row.rep_act_vj ?? row.replace_act_vj) || 0,
+        repNvj: Number(row.rep_act_nvj ?? row.replace_act_nvj) || 0,
         rate: Number(row.rate) || 0,
         amt: Number(row.amount) || 0,
-        ordCmt: row.ord_comment || "",
+        ordCmt: row.ord_comment || row.order_comment || "",
         delCmt: row.delivery_comment || "",
         ordBy: row.order_entered_by || "-",
         ordOn: window.formatSalesDateTime(row.order_entered_at),
@@ -152,11 +159,11 @@ window.loadSalesData = async function () {
         varFull: Number(row.variance_full) || 0,
         varEmp: Number(row.variance_empty) || 0,
         varRes: row.variance_reason || "",
-        v2bLink: row.v2b_link || "-",
-        b2vLink: row.b2v_link || "-",
-        v2bFull: Number(row.v2b_full) || 0,
-        b2vFull: Number(row.b2v_full) || 0,
-        b2vEmp: Number(row.b2v_emp) || 0,
+        v2bLink: row.v2b_link || row.van_to_block_link || "-",
+        b2vLink: row.b2v_link || row.block_to_van_link || "-",
+        v2bFull: Number(row.v2b_full ?? row.van_to_block_full_can_count) || 0,
+        b2vFull: Number(row.b2v_full ?? row.block_to_van_full_count) || 0,
+        b2vEmp: Number(row.b2v_emp ?? row.block_to_van_empty_count) || 0,
         unloadBy: row.unload_by || "-",
         unloadOn: window.formatSalesDateTime(row.unload_on),
         loadBy: row.load_by || "-",
@@ -362,6 +369,9 @@ window.closeSalesHistoryDetails = function() {
 // --- 360 CPN NATIVE SUPABASE INTEGRATION ---
 window.activeSh360Timer = null;
 window.openSh360 = async function(cpn) {
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (typeof window.toggleScrollLock === 'function') window.toggleScrollLock(true);
   document.getElementById('sh-360-modal').classList.remove('hidden');
   var container = document.getElementById('sh-360-content');
@@ -383,27 +393,30 @@ window.openSh360 = async function(cpn) {
   }, 50);
 
   try {
-    const [profRes, salesRes, paysRes] = await Promise.all([
-      window.supabase1.from('ac_customers').select('*').eq('cpn_no', cpn).maybeSingle(),
-      window.supabase1.from('sales').select('del_date, act_d, act_e, amount').eq('cpn_no', cpn).order('del_date', {ascending: false}).limit(5),
-      window.supabase1.from('pays').select('payment_date, mode, amount').eq('cpn_no', cpn).order('payment_date', {ascending: false}).limit(5)
-    ]);
+    const { data: res, error } = await window.supabase1.rpc('rpc_566_get_customer_360', {
+      p_session_token: token,
+      p_cpn_no: cpn
+    });
 
-    if (profRes.error) throw profRes.error;
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Customer not found");
+    }
 
-    const pData = profRes.data || null;
+    const pData = res.profile || null;
     const profile = pData ? {
         name: pData.poc1, apt: pData.apartment, blk: pData.block, door: pData.door, 
         phone: pData.con1, status: pData.final_status, rate: pData.default_rate
     } : null;
 
-    const liveData = pData ? { outstanding: Number(pData.os) || 0 } : { outstanding: 0 };
+    const liveData = res.outstanding ? { outstanding: Number(res.outstanding.current_balance) || 0 } : { outstanding: 0 };
     
-    const salesArr = (salesRes.data || []).map(s => ({
+    const salesArr = (res.sales || []).map(s => ({
         date: window.formatSalesDate(s.del_date), actD: s.act_d, actE: s.act_e, amt: s.amount
     }));
     
-    const paysArr = (paysRes.data || []).map(p => ({
+    const paysArr = (res.pays || []).map(p => ({
         date: window.formatSalesDate(p.payment_date), mode: p.mode, amt: p.amount
     }));
 

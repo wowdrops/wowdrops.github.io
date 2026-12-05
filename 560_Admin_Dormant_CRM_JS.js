@@ -19,6 +19,9 @@ window.switchCRMDashTab = function (tabNum) {
 window.fetchCRMDashboardStats = async function (days) {
     days = parseInt(days) || 7;
 
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var btns = document.querySelectorAll('.crm-days-btn');
     for (var i = 0; i < btns.length; i++) btns[i].className = "crm-days-btn px-6 py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-sm font-black transition-all";
 
@@ -34,28 +37,31 @@ window.fetchCRMDashboardStats = async function (days) {
     document.getElementById('crm-dash-loading').classList.remove('hidden');
 
     try {
-        const { data: setupData } = await window.supabase1.from('setup').select('key, value').in('key', ['WIP_Statuses', 'Completed_Statuses']);
-        var wipStatuses = [];
-        var compStatuses = [];
-        if (setupData) {
-            setupData.forEach(s => {
-                var k = String(s.key).toLowerCase();
-                if (k === 'wip_statuses' && s.value) wipStatuses = s.value.split(',').map(x => x.trim().toUpperCase());
-                if (k === 'completed_statuses' && s.value) compStatuses = s.value.split(',').map(x => x.trim().toUpperCase());
-            });
-        }
-
         var cutoff = new Date();
         cutoff.setDate(cutoff.getDate() - days);
         var cutoffIso = cutoff.toISOString();
 
-        const { data: logs, error } = await window.supabase1
-            .from('crm_dormant_call_logs')
-            .select('*')
-            .gte('last_updated', cutoffIso)
-            .order('last_updated', { ascending: false });
+        const { data: res, error } = await window.supabase1.rpc('rpc_560_get_crm_dashboard_stats', {
+            p_session_token: token,
+            p_cutoff_iso: cutoffIso
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load CRM stats.");
+        }
+
+        const setupData = res.setup || [];
+        const logs = res.logs || [];
+
+        var wipStatuses = [];
+        var compStatuses = [];
+        setupData.forEach(s => {
+            var k = String(s.key).toLowerCase();
+            if (k === 'wip_statuses' && s.value) wipStatuses = s.value.split(',').map(x => x.trim().toUpperCase());
+            if (k === 'completed_statuses' && s.value) compStatuses = s.value.split(',').map(x => x.trim().toUpperCase());
+        });
 
         var payload = {
             inactive: { total: 0, splits: {}, rows: [] },
@@ -65,59 +71,57 @@ window.fetchCRMDashboardStats = async function (days) {
             escalated: { total: 0, splits: {}, rows: [] }
         };
 
-        if (logs) {
-            logs.forEach(row => {
-                var callStatus = (row.call_status || "").trim().toUpperCase();
-                var prevStatus = (row.previous_customer_status || "").trim().toUpperCase();
-                var newStatus = (row.new_customer_status || "").trim().toUpperCase();
-                var reason = (row.reason_for_dormancy || "Unspecified").trim();
-                var tcRemark = row.telecaller_feedback || "";
+        logs.forEach(row => {
+            var callStatus = (row.call_status || "").trim().toUpperCase();
+            var prevStatus = (row.previous_customer_status || "").trim().toUpperCase();
+            var newStatus = (row.new_customer_status || "").trim().toUpperCase();
+            var reason = (row.reason_for_dormancy || "Unspecified").trim();
+            var tcRemark = row.telecaller_feedback || "";
 
-                var formatDt = dt => dt ? new Date(dt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : "N/A";
+            var formatDt = dt => dt ? new Date(dt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : "N/A";
 
-                var record = {
-                    logId: row.log_id,
-                    enterDate: formatDt(row.created_at),
-                    lastUpdateDate: formatDt(row.last_updated),
-                    cpn: row.cpn_no, name: row.customer_name, callStatus: row.call_status, prevStatus: row.previous_customer_status, newStatus: row.new_customer_status,
-                    reason: reason, custRemark: row.customer_remark, tcRemark: row.telecaller_feedback, actionBy: row.action_taken_by, ts: new Date(row.last_updated).getTime()
-                };
+            var record = {
+                logId: row.log_id,
+                enterDate: formatDt(row.created_at),
+                lastUpdateDate: formatDt(row.last_updated),
+                cpn: row.cpn_no, name: row.customer_name, callStatus: row.call_status, prevStatus: row.previous_customer_status, newStatus: row.new_customer_status,
+                reason: reason, custRemark: row.customer_remark, tcRemark: row.telecaller_feedback, actionBy: row.action_taken_by, ts: new Date(row.last_updated).getTime()
+            };
 
-                if (prevStatus === "ACTIVE" && newStatus === "INACTIVE") {
-                    payload.inactive.total++;
-                    payload.inactive.splits[reason] = (payload.inactive.splits[reason] || 0) + 1;
-                    payload.inactive.rows.push(record);
-                }
-                else if (prevStatus === "ACTIVE" && (newStatus === "ACTIVE" || newStatus === "ACTIVE RANDOM")) {
-                    payload.retained.total++;
-                    payload.retained.splits[newStatus] = (payload.retained.splits[newStatus] || 0) + 1;
-                    payload.retained.rows.push(record);
-                }
+            if (prevStatus === "ACTIVE" && newStatus === "INACTIVE") {
+                payload.inactive.total++;
+                payload.inactive.splits[reason] = (payload.inactive.splits[reason] || 0) + 1;
+                payload.inactive.rows.push(record);
+            }
+            else if (prevStatus === "ACTIVE" && (newStatus === "ACTIVE" || newStatus === "ACTIVE RANDOM")) {
+                payload.retained.total++;
+                payload.retained.splits[newStatus] = (payload.retained.splits[newStatus] || 0) + 1;
+                payload.retained.rows.push(record);
+            }
 
-                var isPending = (callStatus === "" || callStatus === "PENDING");
-                var isWIP = wipStatuses.includes(callStatus);
-                if (isPending || isWIP) {
-                    var splitKeyWip = isPending ? "Pending" : row.call_status.trim();
-                    payload.wip.total++;
-                    payload.wip.splits[splitKeyWip] = (payload.wip.splits[splitKeyWip] || 0) + 1;
-                    payload.wip.rows.push(record);
-                }
+            var isPending = (callStatus === "" || callStatus === "PENDING");
+            var isWIP = wipStatuses.includes(callStatus);
+            if (isPending || isWIP) {
+                var splitKeyWip = isPending ? "Pending" : row.call_status.trim();
+                payload.wip.total++;
+                payload.wip.splits[splitKeyWip] = (payload.wip.splits[splitKeyWip] || 0) + 1;
+                payload.wip.rows.push(record);
+            }
 
-                var isCompleted = compStatuses.includes(callStatus);
-                if (isCompleted) {
-                    payload.completed.total++;
-                    payload.completed.splits[reason] = (payload.completed.splits[reason] || 0) + 1;
-                    payload.completed.rows.push(record);
-                }
+            var isCompleted = compStatuses.includes(callStatus);
+            if (isCompleted) {
+                payload.completed.total++;
+                payload.completed.splits[reason] = (payload.completed.splits[reason] || 0) + 1;
+                payload.completed.rows.push(record);
+            }
 
-                if (tcRemark.includes("⚠️ [ADMIN REVIEW]")) {
-                    var caller = row.action_taken_by || "Unknown";
-                    payload.escalated.total++;
-                    payload.escalated.splits[caller] = (payload.escalated.splits[caller] || 0) + 1;
-                    payload.escalated.rows.push(record);
-                }
-            });
-        }
+            if (tcRemark.includes("⚠️ [ADMIN REVIEW]")) {
+                var caller = row.action_taken_by || "Unknown";
+                payload.escalated.total++;
+                payload.escalated.splits[caller] = (payload.escalated.splits[caller] || 0) + 1;
+                payload.escalated.rows.push(record);
+            }
+        });
 
         window.crmReportMasterData = payload;
 
@@ -157,51 +161,40 @@ window.fetchCRMDashboardStats = async function (days) {
 };
 
 window.fetchDormantSummaryCards = async function () {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return;
+
     var c7 = document.getElementById('dormant-7');
     if (c7) c7.classList.add('animate-pulse');
 
     try {
-        const { data: customers, error: custErr } = await window.supabase1.from('ac_customers').select('cpn_no').ilike('final_status', 'ACTIVE');
-        if (custErr) throw custErr;
-        
-        var activeCpns = {};
-        if (customers) {
-            customers.forEach(c => activeCpns[c.cpn_no.toUpperCase()] = 0);
-        }
+        const { data: res, error } = await window.supabase1.rpc('rpc_560_get_dormant_summary', {
+            p_session_token: token
+        });
+        if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Dormant summary failed");
 
-        const { data: salesData, error: salesErr } = await window.supabase1.from('sales').select('cpn_no, del_date');
-        if (salesErr) throw salesErr;
-
-        if (salesData) {
-            salesData.forEach(s => {
-                var rowCpn = (s.cpn_no || "").toUpperCase();
-                if (activeCpns.hasOwnProperty(rowCpn) && s.del_date) {
-                    var tstamp = new Date(s.del_date + "T00:00:00").getTime();
-                    if (tstamp > activeCpns[rowCpn]) activeCpns[rowCpn] = tstamp;
-                }
-            });
-        }
-
+        var rows = res.data || [];
         var counts = { exactly7: 0, days7to10: 0, days10to15: 0, days15to30: 0 };
-        
+
         var today = new Date();
-        today.setHours(0,0,0,0);
+        today.setHours(0, 0, 0, 0);
         var nowTS = today.getTime();
         var oneDay = 86400000;
 
-        for (var key in activeCpns) {
+        rows.forEach(r => {
             var days = 999;
-            if (activeCpns[key] !== 0) {
-                var lastDt = new Date(activeCpns[key]);
-                lastDt.setHours(0,0,0,0);
+            if (r.max_del_date) {
+                var lastDt = new Date(r.max_del_date + "T00:00:00");
+                lastDt.setHours(0, 0, 0, 0);
                 days = Math.floor((nowTS - lastDt.getTime()) / oneDay);
             }
-            
+
             if (days === 7) counts.exactly7++;
             if (days >= 7 && days <= 10) counts.days7to10++;
             if (days > 10 && days <= 15) counts.days10to15++;
             if (days > 15 && days <= 30) counts.days15to30++;
-        }
+        });
 
         document.getElementById('dormant-7').innerText = counts.exactly7;
         document.getElementById('dormant-10').innerText = counts.days7to10;

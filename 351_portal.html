@@ -593,14 +593,14 @@
             </div>
 
             <!-- Chevron arrow that will rotate -->
-            <svg id="icon-toggle-activity" class="w-5 h-5 text-slate-400 transform transition-transform duration-300"
-              fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
+            <!-- Add rotate-180 so the arrow points UP by default -->
+            <svg id="icon-toggle-activity" class="w-5 h-5 text-slate-400 transform transition-transform duration-300 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
             </svg>
 
           </button>
         </div>
-        <div id="recent-activity-container" class="hidden opacity-0 transition-opacity duration-300 ease-in">
+        <div id="recent-activity-container" class="opacity-0 transition-opacity duration-300 ease-in">
           <div class="pt-3">
             <div class="space-y-3"> <!-- PENDING ORDER WIDGET -->
               <div id="widget-pending-order"
@@ -1152,13 +1152,13 @@
   </script>
 
   <!-- Link to external JS Modules -->
-  <script src="supabase_config.js?v=1794385993" defer></script>
-  <script src="301_portal_core.js?v=1794385993" defer></script>
-  <script src="302_portal_auth.js?v=1794385993" defer></script>
-  <script src="303_portal_dashboard.js?v=1794385993" defer></script>
-  <script src="304_portal_history.js?v=1794385993" defer></script>
-  <script src="305_portal_notifications.js?v=1794385993" defer></script>
-  <script src="306_portal_PG.js?v=1794385993" defer></script>
+  <script src="supabase_config.js?v=1796436728" defer></script>
+  <script src="301_portal_core.js?v=1796436728" defer></script>
+  <script src="302_portal_auth.js?v=1796436728" defer></script>
+  <script src="303_portal_dashboard.js?v=1796436728" defer></script>
+  <script src="304_portal_history.js?v=1796436728" defer></script>
+  <script src="305_portal_notifications.js?v=1796436728" defer></script>
+  <script src="306_portal_PG.js?v=1796436728" defer></script>
 
 </body>
 

@@ -1,19 +1,26 @@
 window.loadEscalationsData = async function () {
     var tb = document.getElementById('escalations-tbody');
     var badge = document.getElementById('escalation-count-badge');
+
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
     
     if (tb) tb.innerHTML = "<tr><td colspan='4' class='px-6 py-12 text-center text-indigo-400 dark:text-indigo-500 font-bold text-xl animate-pulse tracking-widest uppercase transition-colors'>Scanning CRM logs...</td></tr>";
 
     try {
-        const { data, error } = await window.supabase1
-            .from('crm_dormant_call_logs')
-            .select('*')
-            .like('telecaller_feedback', '%⚠️ [ADMIN REVIEW]%')
-            .order('last_updated', { ascending: false });
+        const { data: res, error } = await window.supabase1.rpc('rpc_559_get_escalations', {
+            p_session_token: token
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load escalations.");
+        }
 
-        if (!data || data.length === 0) {
+        const data = res.data || [];
+
+        if (data.length === 0) {
             if (badge) badge.innerText = "0 Pending";
             if (tb) tb.innerHTML = "<tr><td colspan='4' class='px-6 py-16 text-center transition-colors'><div class='text-4xl mb-4'>🌟</div><p class='font-black text-slate-400 dark:text-slate-500 text-xl tracking-widest uppercase transition-colors'>No pending escalations. You're all caught up!</p></td></tr>";
             return;
@@ -23,7 +30,6 @@ window.loadEscalationsData = async function () {
 
         var html = '';
         data.forEach(e => {
-            // Strip out the trigger flag to keep the UI clean
             var feedbackClean = (e.telecaller_feedback || "").replace("⚠️ [ADMIN REVIEW]", "").replace("⚠️ [ADMIN REVIEW REQUESTED]", "").trim();
             if (feedbackClean.startsWith("]")) feedbackClean = feedbackClean.substring(1).trim(); 
             
@@ -65,6 +71,9 @@ window.loadEscalationsData = async function () {
 };
 
 window.resolveEscalation = async function (logId, currentFeedback) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var note = prompt("Enter resolution notes (this will be appended to the log history):");
     if (note === null) return; 
     if (note.trim() === "") note = "Resolved by Admin";
@@ -72,12 +81,17 @@ window.resolveEscalation = async function (logId, currentFeedback) {
     try {
         var updatedFeedback = (currentFeedback || "").replace(/⚠️ \[ADMIN REVIEW\]/g, `✅ [RESOLVED by Admin: ${note}]`).replace(/⚠️ \[ADMIN REVIEW REQUESTED\]/g, `✅ [RESOLVED by Admin: ${note}]`);
         
-        const { error } = await window.supabase1
-            .from('crm_dormant_call_logs')
-            .update({ telecaller_feedback: updatedFeedback })
-            .eq('log_id', logId);
+        const { data: res, error } = await window.supabase1.rpc('rpc_559_resolve_escalation', {
+            p_session_token: token,
+            p_log_id: Number(logId),
+            p_updated_feedback: updatedFeedback
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to resolve.");
+        }
         
         if (window.showToast) window.showToast("Ticket resolved successfully.", "success");
         window.loadEscalationsData();
@@ -88,7 +102,6 @@ window.resolveEscalation = async function (logId, currentFeedback) {
     }
 };
 
-// SPA Standard Router Hook
 window.tabActions['tran-escalations'] = function() {
     window.loadEscalationsData();
 };

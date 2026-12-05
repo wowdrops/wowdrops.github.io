@@ -55,27 +55,36 @@ window.formatDisplayDate = function(isoString) {
 };
 
 // 1. UPDATED LIVE QUEUE LOGIC (Now includes the Crew Button)
+// 1. UPDATED LIVE QUEUE LOGIC (ZERO-TRUST RPC)
 window.loadHandshakeQueue = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     window.startHsTimer('Fetching Queue');
     var container = document.getElementById('hs-queue-container');
     container.innerHTML = '<div class="col-span-full text-center py-12"><svg class="w-8 h-8 animate-spin text-emerald-500 mx-auto mb-3" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><p class="text-xs font-black text-slate-400 uppercase tracking-widest">Scanning Yard...</p></div>';
 
     try {
-        const { data, error } = await window.supabase1
-            .from('eod_log')
-            .select('*')
-            .in('status', ['Active', 'Pending Handover'])
-            .order('created_at', { ascending: true });
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_get_queue_and_history', {
+            p_session_token: token,
+            p_mode: 'QUEUE'
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load queue.");
+        }
+
+        const data = res.data || [];
 
         var badge = document.getElementById('hs-queue-badge');
         if(badge) {
-            badge.innerText = data ? data.length : 0;
-            badge.classList.toggle('hidden', !data || data.length === 0);
+            badge.innerText = data.length;
+            badge.classList.toggle('hidden', data.length === 0);
         }
 
-        if (!data || data.length === 0) {
+        if (data.length === 0) {
             container.innerHTML = '<div class="col-span-full text-center py-16"><div class="w-20 h-20 bg-slate-50 dark:bg-slate-800/50 rounded-full flex items-center justify-center mx-auto mb-4 border border-slate-200 dark:border-slate-700 shadow-inner text-3xl">☕</div><p class="text-sm font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Yard is Empty</p><p class="text-[10px] font-bold text-slate-400 dark:text-slate-500 mt-2">No drivers waiting for handover.</p></div>';
             window.stopHsTimer('Updated', false);
             return;
@@ -122,9 +131,12 @@ window.loadHandshakeQueue = async function() {
 };
 
 // ==========================================
-// NEW: ACTIVE CREW MANAGEMENT LOGIC
+// ACTIVE CREW MANAGEMENT LOGIC
 // ==========================================
 window.openCrewModal = async function(tripId, driverName) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     document.getElementById('hs-crew-driver-name').innerText = driverName;
     var container = document.getElementById('hs-crew-list');
     container.innerHTML = '<div class="text-center py-8"><svg class="w-6 h-6 animate-spin text-indigo-500 mx-auto mb-2" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg><p class="text-[10px] font-black text-slate-400 uppercase tracking-widest">Loading Crew...</p></div>';
@@ -135,23 +147,28 @@ window.openCrewModal = async function(tripId, driverName) {
     if(typeof window.toggleScrollLock === 'function') window.toggleScrollLock(true);
 
     try {
-        const { data, error } = await window.supabase1
-            .from('shift_log')
-            .select('*')
-            .eq('trip_id', tripId)
-            // Removed the .eq('status', 'Active') filter to show ALL crew
-            .order('created_at', { ascending: true });
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_manage_crew', {
+            p_session_token: token,
+            p_action: 'LIST',
+            p_trip_id: Number(tripId)
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load crew.");
+        }
 
-        if (!data || data.length === 0) {
+        const data = res.data || [];
+
+        if (data.length === 0) {
             container.innerHTML = '<p class="text-center text-sm font-bold text-slate-500 dark:text-slate-400 py-6">No crew members found for this trip.</p>';
             return;
         }
 
         var html = '';
         data.forEach(crew => {
-            var roleBadge = crew.role.includes('DRIVER') 
+            var roleBadge = (crew.role || '').includes('DRIVER') 
                 ? '<span class="bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 border border-blue-200 dark:border-blue-800 text-[9px] px-2 py-0.5 rounded font-black uppercase tracking-widest">Driver</span>'
                 : '<span class="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 text-[9px] px-2 py-0.5 rounded font-black uppercase tracking-widest">Helper</span>';
 
@@ -165,12 +182,10 @@ window.openCrewModal = async function(tripId, driverName) {
             if (crew.status === 'Completed') {
                 actionBtn = '<span class="text-[9px] font-black text-emerald-500 uppercase tracking-widest px-3">Done</span>';
             } else if (isMainDriver) {
-                // If main driver is stuck open, Admin can FORCE CLOSE them rather than delete them
                 actionBtn = `<button onclick="window.forceCloseCrewMember(${crew.id}, ${tripId}, '${driverName}')" class="text-amber-500 hover:text-white bg-amber-50 dark:bg-amber-900/20 hover:bg-amber-600 dark:hover:bg-amber-700 border border-amber-200 dark:border-amber-800/50 p-2 rounded-lg transition-colors outline-none" title="Force Close Shift">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
                              </button>`;
             } else {
-                // If a helper is stuck open, Admin can kick/delete them
                 actionBtn = `<button onclick="window.removeCrewMember(${crew.id}, ${tripId}, '${driverName}')" class="text-rose-500 hover:text-white bg-rose-50 dark:bg-rose-900/20 hover:bg-rose-600 dark:hover:bg-rose-700 border border-rose-200 dark:border-rose-800/50 p-2 rounded-lg transition-colors outline-none" title="Kick from Trip">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7a4 4 0 11-8 0 4 4 0 018 0zM9 14a6 6 0 00-6 6v1h12v-1a6 6 0 00-6-6zM21 12h-6"></path></svg>
                              </button>`;
@@ -184,7 +199,7 @@ window.openCrewModal = async function(tripId, driverName) {
                         ${roleBadge}
                         ${statusBadge}
                     </div>
-                    <p class="text-[9px] font-bold text-slate-400 mt-1">In: ${window.formatDisplayDate(crew.clock_in)}</p>
+                    <p class="text-[9px] font-bold text-slate-400 mt-1">In: ${window.formatDisplayDate(crew.clock_in || crew.created_at)}</p>
                 </div>
                 ${actionBtn}
             </div>`;
@@ -198,16 +213,19 @@ window.openCrewModal = async function(tripId, driverName) {
     }
 };
 
-// ADD THIS NEW FUNCTION ANYWHERE IN THE FILE
 window.forceCloseCrewMember = async function(shiftId, tripId, driverName) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if(!confirm("Force close this user's shift? This will mark their handshake as completed for Delivery QC.")) return;
     try {
-        const { error } = await window.supabase1
-            .from('shift_log')
-            .update({ status: 'Completed', clock_out: new Date().toISOString() })
-            .eq('id', shiftId);
-
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_manage_crew', {
+            p_session_token: token,
+            p_action: 'FORCE_CLOSE',
+            p_shift_id: Number(shiftId)
+        });
         if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Force close failed.");
         
         if(window.showToast) window.showToast("Shift manually closed.", "success");
         window.openCrewModal(tripId, driverName); 
@@ -223,18 +241,22 @@ window.closeCrewModal = function() {
 };
 
 window.removeCrewMember = async function(shiftId, tripId, driverName) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if(!confirm("Are you sure you want to remove this user from the active trip?")) return;
 
     try {
-        const { error } = await window.supabase1
-            .from('shift_log')
-            .delete()
-            .eq('id', shiftId);
-
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_manage_crew', {
+            p_session_token: token,
+            p_action: 'REMOVE',
+            p_shift_id: Number(shiftId)
+        });
         if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Remove failed.");
         
         if(window.showToast) window.showToast("Crew member successfully removed from trip.", "success");
-        window.openCrewModal(tripId, driverName); // Refresh the modal list
+        window.openCrewModal(tripId, driverName);
 
     } catch (err) {
         if(window.showToast) window.showToast("Failed to remove user: " + err.message, "error");
@@ -242,17 +264,18 @@ window.removeCrewMember = async function(shiftId, tripId, driverName) {
 };
 
 window.openInwardModal = async function(logId, driverName) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     document.getElementById('hs-modal-log-id').value = logId;
     document.getElementById('hs-modal-driver-name').innerText = driverName;
     
-    // 1. Reset user inputs
     var inputs = ['fvj', 'fnvj', 'evj', 'envj', 'rvj', 'rnvj'];
     inputs.forEach(function(id) {
         var el = document.getElementById('hs-inp-' + id);
         if(el) el.value = "0";
     });
 
-    // 2. Set "Loading" state for the Math boxes
     ['load-vj', 'del-vj', 'exp-vj', 'load-nvj', 'del-nvj', 'exp-nvj', 'exp-evj', 'exp-envj', 'exp-rvj', 'exp-rnvj'].forEach(id => {
         var el = document.getElementById('hs-sys-' + id);
         if (el) el.innerText = "...";
@@ -264,42 +287,37 @@ window.openInwardModal = async function(logId, driverName) {
     if(typeof window.toggleScrollLock === 'function') window.toggleScrollLock(true);
 
     try {
-        // 3. Fetch Morning Dispatch Load
-        const { data: dispatchData } = await window.supabase1.from('van_dispatch_log')
-            .select('load_full_vj, load_full_nvj')
-            .eq('trip_id', logId)
-            .maybeSingle();
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_get_trip_tally', {
+            p_session_token: token,
+            p_trip_id: Number(logId),
+            p_include_sales: false
+        });
+        if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Tally fetch failed.");
+
+        const dispatchData = res.dispatch;
+        const delData = res.deliveries || [];
 
         let loadVj = dispatchData ? (dispatchData.load_full_vj || 0) : 0;
         let loadNvj = dispatchData ? (dispatchData.load_full_nvj || 0) : 0;
 
-        // 4. Fetch Actuals from Deliveries
-        const { data: delData } = await window.supabase1.from('deliveries')
-            .select('act_d_vj, act_d_nvj, act_e_vj, act_e_nvj, replace_act_vj, replace_act_nvj')
-            .eq('trip_id', logId);
-
         let delVj = 0, delNvj = 0, collEvj = 0, collEnvj = 0, repVj = 0, repNvj = 0;
         
-        if (delData) {
-            delData.forEach(d => {
-                delVj += (d.act_d_vj || 0);
-                delNvj += (d.act_d_nvj || 0);
-                collEvj += (d.act_e_vj || 0);
-                collEnvj += (d.act_e_nvj || 0);
-                repVj += (d.replace_act_vj || 0);
-                repNvj += (d.replace_act_nvj || 0);
-            });
-        }
+        delData.forEach(d => {
+            delVj += (d.act_d_vj || 0);
+            delNvj += (d.act_d_nvj || 0);
+            collEvj += (d.act_e_vj || 0);
+            collEnvj += (d.act_e_nvj || 0);
+            repVj += (d.replace_act_vj || 0);
+            repNvj += (d.replace_act_nvj || 0);
+        });
 
-        // 5. Calculate Expected Returns
-        // Replacements consume a fresh loaded can, so they are added to total delivered
         let totalDelVj = delVj + repVj; 
         let totalDelNvj = delNvj + repNvj;
         
         let expReturnVj = Math.max(0, loadVj - totalDelVj);
         let expReturnNvj = Math.max(0, loadNvj - totalDelNvj);
 
-        // 6. Inject into UI
         document.getElementById('hs-sys-load-vj').innerText = loadVj;
         document.getElementById('hs-sys-del-vj').innerText = totalDelVj;
         document.getElementById('hs-sys-exp-vj').innerText = expReturnVj;
@@ -316,7 +334,6 @@ window.openInwardModal = async function(logId, driverName) {
 
     } catch (err) {
         console.error("Failed to load expected counts:", err);
-        // Fallback to N/A if query fails
         ['load-vj', 'del-vj', 'exp-vj', 'load-nvj', 'del-nvj', 'exp-nvj', 'exp-evj', 'exp-envj', 'exp-rvj', 'exp-rnvj'].forEach(id => {
             var el = document.getElementById('hs-sys-' + id);
             if (el) el.innerText = "N/A";
@@ -325,6 +342,9 @@ window.openInwardModal = async function(logId, driverName) {
 };
 
 window.submitPhysicalInward = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var logId = document.getElementById('hs-modal-log-id').value;
     if(!logId) return;
 
@@ -333,12 +353,7 @@ window.submitPhysicalInward = async function() {
     btn.disabled = true;
 
     try {
-        var currentUser = window.activeAdminSession ? window.activeAdminSession.username : 'ADMIN';
-
         var payload = {
-            manager_mail_id: currentUser,
-            status: 'Completed',     // <--- THIS WAS THE MISSING LINE!
-            recon_status: 'PENDING',
             full_vj: parseInt(document.getElementById('hs-inp-fvj').value) || 0,
             full_nvj: parseInt(document.getElementById('hs-inp-fnvj').value) || 0,
             empty_vj: parseInt(document.getElementById('hs-inp-evj').value) || 0,
@@ -347,8 +362,16 @@ window.submitPhysicalInward = async function() {
             replace_nvj: parseInt(document.getElementById('hs-inp-rnvj').value) || 0
         };
 
-        const { error } = await window.supabase1.from('eod_log').update(payload).eq('id', logId);
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_submit_inward', {
+            p_session_token: token,
+            p_log_id: Number(logId),
+            p_payload: payload
+        });
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Inward update failed.");
+        }
 
         if(window.showToast) window.showToast("Stock Inwarded! Give the driver the Handshake PIN.", "success");
         if(typeof window.closeModal === 'function') window.closeModal('hs-inward-modal');
@@ -365,6 +388,9 @@ window.submitPhysicalInward = async function() {
 };
 
 window.loadHandshakeHistory = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     window.startHsTimer('Fetching History');
     var tbody = document.getElementById('hs-history-tbody');
     var dateFrom = document.getElementById('hs-flt-date-from').value;
@@ -373,16 +399,22 @@ window.loadHandshakeHistory = async function() {
     if(tbody) tbody.innerHTML = '<tr><td colspan="11" class="text-center py-12"><svg class="w-6 h-6 animate-spin text-slate-400 mx-auto mb-2" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg></td></tr>';
 
     try {
-        let query = window.supabase1.from('eod_log').select('*').eq('status', 'Completed').order('created_at', { ascending: false }).limit(100);
-        
-        if (dateFrom && dateTo) {
-            query = query.gte('created_at', dateFrom + "T00:00:00").lte('created_at', dateTo + "T23:59:59");
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_get_queue_and_history', {
+            p_session_token: token,
+            p_mode: 'HISTORY',
+            p_from_date: dateFrom || null,
+            p_to_date: dateTo || null
+        });
+
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "History fetch failed.");
         }
 
-        const { data, error } = await query;
-        if (error) throw error;
+        const data = res.data || [];
 
-        if (!data || data.length === 0) {
+        if (data.length === 0) {
             if(tbody) tbody.innerHTML = '<tr><td colspan="11" class="text-center py-12 text-slate-400 font-bold uppercase tracking-widest text-xs">No records found.</td></tr>';
             window.stopHsTimer('Updated', false);
             return;
@@ -429,6 +461,9 @@ window.loadHandshakeHistory = async function() {
 };
 
 window.openDetailsModal = async function(tripId, driverName) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     document.getElementById('hs-det-trip-id').innerText = tripId;
     document.getElementById('hs-det-driver').innerText = driverName;
     document.getElementById('hs-det-loader').classList.remove('hidden');
@@ -440,22 +475,22 @@ window.openDetailsModal = async function(tripId, driverName) {
     if(typeof window.toggleScrollLock === 'function') window.toggleScrollLock(true);
 
     try {
-        // 1. Fetch EOD Log (Godown Received)
-        const { data: eodData, error: eodErr } = await window.supabase1.from('eod_log').select('*').eq('id', tripId).single();
-        if (eodErr) throw eodErr;
+        const { data: res, error } = await window.supabase1.rpc('rpc_569_get_trip_tally', {
+            p_session_token: token,
+            p_trip_id: Number(tripId),
+            p_include_sales: true
+        });
+        if (error) throw error;
+        if (!res || !res.success || !res.eod) throw new Error(res?.error || "Trip details not found.");
 
-        // 2. Fetch Dispatch Log (Morning Load)
-        const { data: dispatchData } = await window.supabase1.from('van_dispatch_log').select('load_full_vj, load_full_nvj').eq('trip_id', tripId).maybeSingle();
+        const eodData = res.eod;
+        const dispatchData = res.dispatch;
         let loadVj = dispatchData ? (dispatchData.load_full_vj || 0) : 0;
         let loadNvj = dispatchData ? (dispatchData.load_full_nvj || 0) : 0;
 
-        // 3. Fetch App Actuals (Sum of Deliveries + Sales)
-        const { data: delData } = await window.supabase1.from('deliveries').select('act_d_vj, act_d_nvj, act_e_vj, act_e_nvj, replace_act_vj, replace_act_nvj').eq('trip_id', tripId);
-        const { data: salesData } = await window.supabase1.from('sales').select('act_d_vj, act_d_nvj, act_e_vj, act_e_nvj, replace_act_vj, replace_act_nvj').eq('trip_id', tripId);
-
         let appDelVj = 0, appDelNvj = 0, appEvj = 0, appEnvj = 0, appRvj = 0, appRnvj = 0;
         
-        let allRecords = (delData || []).concat(salesData || []);
+        let allRecords = (res.deliveries || []).concat(res.sales || []);
         allRecords.forEach(d => {
             appDelVj += (d.act_d_vj || 0);
             appDelNvj += (d.act_d_nvj || 0);
@@ -465,11 +500,9 @@ window.openDetailsModal = async function(tripId, driverName) {
             appRnvj += (d.replace_act_nvj || 0);
         });
 
-        // 4. Calculate Expected
         let expReturnVj = Math.max(0, loadVj - (appDelVj + appRvj));
         let expReturnNvj = Math.max(0, loadNvj - (appDelNvj + appRnvj));
 
-        // 5. Variances (Godown Received - Expected)
         let vFvj = (eodData.full_vj || 0) - expReturnVj;
         let vFnvj = (eodData.full_nvj || 0) - expReturnNvj;
         let vEvj = (eodData.empty_vj || 0) - appEvj;
@@ -477,7 +510,6 @@ window.openDetailsModal = async function(tripId, driverName) {
         let vRvj = (eodData.replace_vj || 0) - appRvj;
         let vRnvj = (eodData.replace_nvj || 0) - appRnvj;
 
-        // 6. Populate UI
         document.getElementById('hd-load-vj').innerText = loadVj;
         document.getElementById('hd-del-vj').innerText = appDelVj + appRvj;
         document.getElementById('hd-exp-vj').innerText = expReturnVj;
@@ -498,7 +530,6 @@ window.openDetailsModal = async function(tripId, driverName) {
         document.getElementById('hd-exp-rnvj').innerText = appRnvj;
         document.getElementById('hd-act-rnvj').innerText = eodData.replace_nvj || 0;
 
-        // Helper to format variance rows
         function setVarRow(val, rowId, valId) {
             let el = document.getElementById(valId);
             let row = document.getElementById(rowId);
@@ -517,7 +548,6 @@ window.openDetailsModal = async function(tripId, driverName) {
         setVarRow(vRvj, 'hd-var-rvj-row', 'hd-var-rvj');
         setVarRow(vRnvj, 'hd-var-rnvj-row', 'hd-var-rnvj');
 
-        // Status Banner
         let banner = document.getElementById('hs-det-status-banner');
         if (vFvj === 0 && vFnvj === 0 && vEvj === 0 && vEnvj === 0 && vRvj === 0 && vRnvj === 0) {
             banner.className = "p-3 rounded-xl border text-center font-black uppercase tracking-widest text-sm shadow-sm bg-emerald-100 border-emerald-300 text-emerald-800 dark:bg-emerald-900/40 dark:border-emerald-800 dark:text-emerald-300";

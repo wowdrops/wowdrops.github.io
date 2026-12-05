@@ -46,6 +46,9 @@ window.fetchCpnCount = async function () {
       return;
   }
 
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   var btn = document.getElementById('btn-fetch-cpn'); 
   if (btn) { btn.innerText = "Searching..."; btn.disabled = true; }
   
@@ -53,33 +56,22 @@ window.fetchCpnCount = async function () {
   if (formArea) formArea.classList.add('hidden');
 
   try {
-    const supa = window.supabase1;
-    if (!supa) throw new Error("Database connection unavailable.");
+    const { data: res, error } = await window.supabase1.rpc('rpc_556_get_cpn_can_balance', {
+      p_session_token: token,
+      p_cpn_no: cpn
+    });
 
-    const { data: custData, error: custErr } = await supa
-      .from('ac_customers')
-      .select('cpn_no, poc1')
-      .eq('cpn_no', cpn)
-      .maybeSingle(); 
+    if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Search failed.");
+    }
 
-    if (custErr) throw custErr;
-    if (!custData) {
+    if (!res.found) {
       if(window.showToast) window.showToast("CPN not found in Master Database.", "error");
       if (btn) { btn.innerText = "Search"; btn.disabled = false; }
       return;
     }
-
-    const { data: salesBalanceData, error: salesErr } = await supa
-      .from('sales')
-      .select('act_d, act_e, act_d_vj, act_e_vj, act_d_nvj, act_e_nvj')
-      .eq('cpn_no', cpn);
-
-    if (salesErr) throw salesErr;
-
-    var currentCans = 0;
-    (salesBalanceData || []).forEach(function(row) {
-      currentCans += (Number(row.act_d) || 0) - (Number(row.act_e) || 0);
-    });
 
     if (btn) { btn.innerText = "Search"; btn.disabled = false; }
     
@@ -87,8 +79,8 @@ window.fetchCpnCount = async function () {
     var dispCans = document.getElementById('uc-disp-cans');
     var cpnBtn = document.getElementById('uc-disp-cpn-btn');
     
-    if (dispName) dispName.innerText = custData.poc1 || cpn;
-    if (dispCans) dispCans.innerText = currentCans;
+    if (dispName) dispName.innerText = res.poc1 || cpn;
+    if (dispCans) dispCans.innerText = res.current_cans || 0;
     if (cpnBtn) {
         cpnBtn.innerText = cpn;
         cpnBtn.onclick = function() { window.openCustomer360(cpn); };
@@ -121,6 +113,9 @@ window.submitCanAdjustment = async function () {
     return;
   }
 
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if(!confirm("Are you sure you want to adjust " + jarType + " stock for " + cpn + "?")) return;
 
   if (submitBtn) {
@@ -129,7 +124,6 @@ window.submitCanAdjustment = async function () {
   }
 
   try {
-    const supa = window.supabase1;
     var actEValue = 0;
     var logType = "";
 
@@ -143,39 +137,22 @@ window.submitCanAdjustment = async function () {
 
     var now = new Date();
     var todayStr = now.toISOString().split('T')[0];
-    var fullTimestamp = now.toISOString();
     var uniqueID = "ADJ_" + now.getTime();
-    var adminUser = (window.activeAdminSession && window.activeAdminSession.username) ? window.activeAdminSession.username : "Admin";
 
-    var payload = {
-      cpn_no: cpn,
-      order_date: todayStr,
-      ord_d: 0,
-      ord_e: actEValue,
-      del_date: todayStr,
-      act_d: 0,
-      act_e: actEValue,
-      rate: 0,
-      order_comment: "##STOCK UPDATE## (" + jarType + ")",
-      amount: 0,
-      unique_no: uniqueID,
-      order_entered_at: fullTimestamp,
-      order_entered_by: adminUser,
-      delivery_entered_at: fullTimestamp,
-      delivery_entered_by: adminUser,
-      status: 'COMPLETED'
-    };
+    const { data: res, error } = await window.supabase1.rpc('rpc_556_submit_can_adjustment', {
+      p_session_token: token,
+      p_cpn_no: cpn,
+      p_act_e_val: actEValue,
+      p_jar_type: jarType,
+      p_today_str: todayStr,
+      p_unique_no: uniqueID
+    });
 
-    if (jarType === 'VJ') {
-      payload.act_e_vj = actEValue;
-      payload.act_e_nvj = 0;
-    } else {
-      payload.act_e_nvj = actEValue;
-      payload.act_e_vj = 0;
-    }
-
-    const { error } = await supa.from('sales').insert([payload]);
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Adjustment failed.");
+    }
 
     if(window.showToast) window.showToast("Stock " + logType + " (" + jarType + ") logged successfully.", "success");
     window.fetchCpnCount();
@@ -208,29 +185,33 @@ window.loadStockLogs = async function () {
       return;
   }
 
+  const token = localStorage.getItem('wowdrops_admin_token');
+  if (!token) return window.logoutAdmin("Session expired.");
+
   if (tbody) tbody.innerHTML = "<tr><td colspan='4' class='px-4 py-8 text-center text-slate-500 dark:text-slate-400 font-bold animate-pulse'>Loading adjustments...</td></tr>";
   if (regTbody) regTbody.innerHTML = "<tr><td colspan='4' class='px-4 py-8 text-center text-slate-500 dark:text-slate-400 font-bold animate-pulse'>Loading sales...</td></tr>";
   if (btn) btn.innerHTML = '<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>';
 
   try {
-    const supa = window.supabase1;
-    
-    const { data: salesData, error } = await supa
-      .from('sales')
-      .select('*')
-      .eq('cpn_no', cpnInput)
-      .gte('del_date', start)
-      .lte('del_date', end)
-      .order('del_date', { ascending: false });
+    const { data: res, error } = await window.supabase1.rpc('rpc_556_get_stock_logs', {
+      p_session_token: token,
+      p_cpn_no: cpnInput,
+      p_start_date: start,
+      p_end_date: end
+    });
 
     if (error) throw error;
+    if (!res || !res.success) {
+      if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+      throw new Error(res?.error || "Failed to load logs.");
+    }
 
+    var salesData = res.data || [];
     var stockLogs = [];
     var regularSales = [];
-    
     var sumActD = 0, sumActE = 0, sumAmt = 0;
 
-    (salesData || []).forEach(function (r) {
+    salesData.forEach(function (r) {
       var dStr = window.format360Date ? window.format360Date(r.del_date || r.order_date) : (r.del_date || "");
       var actE = Number(r.act_e || 0);
       var actD = Number(r.act_d || 0);

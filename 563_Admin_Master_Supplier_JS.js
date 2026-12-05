@@ -2,6 +2,9 @@ window.masterSupplierData = [];
 window.filteredSuppliers = [];
 
 window.loadSuppliers = async function () {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var loadingEl = document.getElementById('sup-loading');
     if(loadingEl) loadingEl.classList.remove('hidden');
     
@@ -9,14 +12,17 @@ window.loadSuppliers = async function () {
     if(tbody) tbody.innerHTML = '';
 
     try {
-        const { data, error } = await window.supabase1
-            .from('ac_suppliers')
-            .select('*')
-            .order('supplier_name', { ascending: true });
+        const { data: res, error } = await window.supabase1.rpc('rpc_563_get_suppliers', {
+            p_session_token: token
+        });
 
         if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load suppliers.");
+        }
 
-        window.masterSupplierData = data || [];
+        window.masterSupplierData = res.data || [];
         window.filteredSuppliers = window.masterSupplierData;
         window.renderSuppliersTable();
 
@@ -97,6 +103,9 @@ window.openSupplierModal = function(id) {
 };
 
 window.saveSupplier = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var id = document.getElementById('sup-modal-id').value;
     var name = document.getElementById('sup-modal-name').value.trim();
     var rate = parseFloat(document.getElementById('sup-modal-rate').value);
@@ -119,14 +128,16 @@ window.saveSupplier = async function() {
             status: status
         };
 
-        if (id) {
-            const { error } = await window.supabase1.from('ac_suppliers').update(payload).eq('id', id);
-            if (error) throw error;
-        } else {
-            payload.created_at = new Date().toISOString();
-            payload.created_by = window.activeAdminSession ? window.activeAdminSession.username : 'SYSTEM';
-            const { error } = await window.supabase1.from('ac_suppliers').insert([payload]);
-            if (error) throw error;
+        const { data: res, error } = await window.supabase1.rpc('rpc_563_save_supplier', {
+            p_session_token: token,
+            p_supplier_id: id ? Number(id) : null,
+            p_payload: payload
+        });
+
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Save supplier failed.");
         }
 
         window.closeModal('modal-supplier');

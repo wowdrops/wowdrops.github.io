@@ -25,7 +25,9 @@ window.invSwitchTab = function(tabName) {
 };
 
 window.loadInventoryData = async function() {
-    // Get exact local date (IST) for pre-filling
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var now = new Date();
     now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
     var localToday = now.toISOString().slice(0, 10);
@@ -36,8 +38,17 @@ window.loadInventoryData = async function() {
     if (puDate && !puDate.value) puDate.value = localToday;
     
     try {
-        const { data: supData } = await window.supabase1.from('ac_suppliers').select('id, supplier_name, rate_per_can').eq('status', 'ACTIVE').order('supplier_name');
-        window.invState.suppliers = supData || [];
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_get_inventory_data', {
+            p_session_token: token,
+            p_section: 'SUPPLIERS'
+        });
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load suppliers.");
+        }
+
+        window.invState.suppliers = res.data || [];
 
         var rfSel = document.getElementById('inv-rf-supplier');
         var puSel = document.getElementById('inv-pu-supplier');
@@ -47,8 +58,6 @@ window.loadInventoryData = async function() {
         if(puSel) puSel.innerHTML = supHtml;
 
         window.generateBatchSuggestion();
-        
-        // Load all 3 History Tables independently
         window.loadRefillHistory();
         window.loadPurchaseHistory();
 
@@ -85,11 +94,16 @@ window.invCalcPuAmt = function() {
 // TAB 1: PLANT REFILLS CRUD
 // ==========================================
 window.loadRefillHistory = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return;
     var tbody = document.getElementById('rf-history-tbody');
     try {
-        const { data, error } = await window.supabase1.from('water_fillings').select('*, ac_suppliers(supplier_name)').order('filling_date', { ascending: false }).limit(20);
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_get_inventory_data', {
+            p_session_token: token,
+            p_section: 'REFILLS'
+        });
         if (error) throw error;
-        window.invState.refillHistory = data || [];
+        window.invState.refillHistory = (res && res.data) ? res.data : [];
 
         if (window.invState.refillHistory.length === 0) {
             tbody.innerHTML = '<tr><td colspan="5" class="text-center py-12 text-slate-400">No recent refills found.</td></tr>';
@@ -152,6 +166,9 @@ window.invClearRefillForm = function() {
 };
 
 window.submitPlantRefill = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var editId = document.getElementById('inv-rf-id').value;
     var btn = document.getElementById('btn-submit-refill');
     
@@ -180,23 +197,23 @@ window.submitPlantRefill = async function() {
             empty_sent_vj: evj,
             empty_sent_nvj: envj,
             full_received_vj: fvj,
-            full_received_nvj: fnvj
-            // NOTE: total_amount and quantity_filled are omitted to let DB auto-calculate.
+            full_received_nvj: fnvj,
+            filling_id: "FILL-" + new Date().getTime()
         };
 
-        if (editId) {
-            const { error } = await window.supabase1.from('water_fillings').update(payload).eq('id', editId);
-            if (error) throw error;
-            if(window.showToast) window.showToast("Refill Log Updated!", "success");
-        } else {
-            payload.filling_id = "FILL-" + new Date().getTime();
-            payload.created_at = new Date().toISOString();
-            payload.created_by = window.activeAdminSession ? window.activeAdminSession.username : 'SYSTEM';
-            
-            const { error } = await window.supabase1.from('water_fillings').insert([payload]);
-            if (error) throw error;
-            if(window.showToast) window.showToast("New Refill Logged!", "success");
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_manage_refill', {
+            p_session_token: token,
+            p_action: 'SAVE',
+            p_edit_id: editId ? Number(editId) : null,
+            p_payload: payload
+        });
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Save refill failed.");
         }
+
+        if(window.showToast) window.showToast(editId ? "Refill Log Updated!" : "New Refill Logged!", "success");
         window.invClearRefillForm();
         window.loadRefillHistory();
     } catch (err) {
@@ -207,10 +224,19 @@ window.submitPlantRefill = async function() {
 };
 
 window.deleteRefill = async function(id) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if(!confirm("Permanently delete this refill record?")) return;
     try {
-        const { error } = await window.supabase1.from('water_fillings').delete().eq('id', id);
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_manage_refill', {
+            p_session_token: token,
+            p_action: 'DELETE',
+            p_edit_id: Number(id)
+        });
         if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Delete failed.");
+
         if(window.showToast) window.showToast("Record deleted.", "success");
         window.loadRefillHistory();
     } catch(err) {
@@ -223,16 +249,20 @@ window.deleteRefill = async function(id) {
 // TAB 2 & 3: PURCHASE & RETIRE CRUD
 // ==========================================
 window.loadPurchaseHistory = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return;
     var tbodyPu = document.getElementById('pu-history-tbody');
     var tbodyRt = document.getElementById('rt-history-tbody');
     try {
-        const { data, error } = await window.supabase1.from('inventory_batches').select('*, ac_suppliers(supplier_name)').order('created_at', { ascending: false });
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_get_inventory_data', {
+            p_session_token: token,
+            p_section: 'PURCHASES'
+        });
         if (error) throw error;
         
-        window.invState.purchaseHistory = data || [];
+        window.invState.purchaseHistory = (res && res.data) ? res.data : [];
         window.invState.activeBatches = window.invState.purchaseHistory.filter(b => b.status === 'ACTIVE' && b.qty_active > 0);
 
-        // Render Purchases Table (Tab 2)
         if (window.invState.purchaseHistory.length === 0) {
             tbodyPu.innerHTML = '<tr><td colspan="5" class="text-center py-12 text-slate-400">No purchases found.</td></tr>';
         } else {
@@ -253,7 +283,6 @@ window.loadPurchaseHistory = async function() {
             tbodyPu.innerHTML = htmlPu;
         }
 
-        // Render Active Batches Table & Dropdown (Tab 3)
         var rtSel = document.getElementById('inv-rt-batch');
         if (window.invState.activeBatches.length === 0) {
             tbodyRt.innerHTML = '<tr><td colspan="4" class="text-center py-12 text-slate-400">No active batches to scrap.</td></tr>';
@@ -316,6 +345,9 @@ window.invClearPurchaseForm = function() {
 };
 
 window.submitAssetPurchase = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var editId = document.getElementById('inv-pu-id').value;
     var btn = document.getElementById('btn-submit-purchase');
     
@@ -325,7 +357,6 @@ window.submitAssetPurchase = async function() {
     var type = document.getElementById('inv-pu-type').value;
     var qty = parseInt(document.getElementById('inv-pu-qty').value);
 
-    // NEW: Grab the rate and total
     var rate = parseFloat(document.getElementById('inv-pu-rate').value) || 0;
     var amt = qty * rate;
 
@@ -347,29 +378,27 @@ window.submitAssetPurchase = async function() {
             supplier_id: Number(sup),
             can_type: type,
             qty_purchased: qty,
-            qty_active: activeQty,
-            qty_retired: retired,
+            qty_active: editId ? activeQty : qty,
+            qty_retired: editId ? retired : 0,
             expiry_date: expDateStr,
-            rate_per_can: rate,       // <-- Saved to DB
-            total_amount: amt,         // <-- Saved to DB
-            status: activeQty <= 0 ? 'RETIRED' : 'ACTIVE'
+            rate_per_can: rate,
+            total_amount: amt,
+            status: (editId && activeQty <= 0) ? 'RETIRED' : 'ACTIVE'
         };
 
-        if(editId) {
-            const { error } = await window.supabase1.from('inventory_batches').update(payload).eq('id', editId);
-            if (error) throw error;
-            if (window.showToast) window.showToast(`Batch updated.`, "success");
-        } else {
-            payload.qty_retired = 0;
-            payload.status = 'ACTIVE';
-            payload.created_at = new Date().toISOString();
-            payload.created_by = window.activeAdminSession ? window.activeAdminSession.username : 'SYSTEM';
-            
-            const { error } = await window.supabase1.from('inventory_batches').insert([payload]);
-            if (error) throw error;
-            if (window.showToast) window.showToast(`Batch ${batch} saved!`, "success");
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_manage_batch', {
+            p_session_token: token,
+            p_action: 'SAVE',
+            p_batch_id: editId ? Number(editId) : null,
+            p_payload: payload
+        });
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Save batch failed.");
         }
 
+        if (window.showToast) window.showToast(editId ? "Batch updated." : `Batch ${batch} saved!`, "success");
         window.invClearPurchaseForm();
         window.loadPurchaseHistory();
 
@@ -381,10 +410,19 @@ window.submitAssetPurchase = async function() {
 };
 
 window.deletePurchase = async function(id) {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     if(!confirm("Permanently delete this batch?")) return;
     try {
-        const { error } = await window.supabase1.from('inventory_batches').delete().eq('id', id);
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_manage_batch', {
+            p_session_token: token,
+            p_action: 'DELETE',
+            p_batch_id: Number(id)
+        });
         if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Delete failed.");
+
         if(window.showToast) window.showToast("Batch deleted.", "success");
         window.loadPurchaseHistory();
     } catch(err) {
@@ -401,6 +439,9 @@ window.invSelectBatch = function() {
 };
 
 window.submitScrapRetire = async function() {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var btn = document.getElementById('btn-submit-retire');
     var bId = document.getElementById('inv-rt-batch').value;
     var qtyToScrap = parseInt(document.getElementById('inv-rt-qty').value);
@@ -419,12 +460,22 @@ window.submitScrapRetire = async function() {
         var newRetired = batch.qty_retired + qtyToScrap;
         var newStatus = newActive <= 0 ? 'RETIRED' : 'ACTIVE';
 
-        const { error } = await window.supabase1.from('inventory_batches').update({ qty_active: newActive, qty_retired: newRetired, status: newStatus }).eq('id', bId);
+        const { data: res, error } = await window.supabase1.rpc('rpc_570_manage_batch', {
+            p_session_token: token,
+            p_action: 'RETIRE',
+            p_batch_id: Number(bId),
+            p_payload: {
+                qty_active: newActive,
+                qty_retired: newRetired,
+                status: newStatus
+            }
+        });
         if (error) throw error;
+        if (!res || !res.success) throw new Error(res?.error || "Scrap failed.");
 
         if (window.showToast) window.showToast(`${qtyToScrap} cans retired.`, "success");
         document.getElementById('inv-rt-qty').value = "";
-        window.loadPurchaseHistory(); // Refreshes both active batches and tables
+        window.loadPurchaseHistory();
 
     } catch (err) {
         if (window.showToast) window.showToast("Failed to scrap: " + err.message, "error");

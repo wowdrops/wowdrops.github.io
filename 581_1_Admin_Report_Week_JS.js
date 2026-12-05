@@ -16,15 +16,15 @@ window.setSalesCalView = function (viewType) {
 };
 
 window.loadSalesCalendar = async function () {
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) return window.logoutAdmin("Session expired.");
+
     var weeks = parseInt(document.getElementById('sales-cal-weeks').value) || 4;
     document.getElementById('calendar-grid').innerHTML = "";
     document.getElementById('cal-loading').classList.remove('hidden');
     document.getElementById('cal-detail-section').classList.add('hidden');
 
     try {
-        const supa = window.supabase1;
-        if (!supa) throw new Error("Supabase not initialized");
-
         var now = new Date();
         var currentDayOfWeek = now.getDay(); 
         var currentSunday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - currentDayOfWeek);
@@ -32,16 +32,22 @@ window.loadSalesCalendar = async function () {
         
         var startDateStr = startDate.getFullYear() + "-" + (startDate.getMonth() + 1).toString().padStart(2, '0') + "-" + startDate.getDate().toString().padStart(2, '0');
 
-        const [salesRes, custRes] = await Promise.all([
-            supa.from('sales').select('cpn_no, del_date, act_d, amount, apartment, block, door').gte('del_date', startDateStr),
-            supa.from('ac_customers').select('cpn_no, poc1, con1, final_status, default_rate')
-        ]);
+        const { data: res, error } = await window.supabase1.rpc('rpc_581_1_get_sales_calendar', {
+            p_session_token: token,
+            p_start_date: startDateStr
+        });
 
-        if (salesRes.error) throw salesRes.error;
-        if (custRes.error) throw custRes.error;
+        if (error) throw error;
+        if (!res || !res.success) {
+            if (res && res.error === 'INVALID_SESSION') return window.logoutAdmin("Session expired.");
+            throw new Error(res?.error || "Failed to load sales calendar.");
+        }
+
+        const salesData = res.sales || [];
+        const custData = res.customers || [];
 
         var cpnMap = {};
-        (custRes.data || []).forEach(function(c) {
+        custData.forEach(function(c) {
             if (c.cpn_no) {
                 cpnMap[String(c.cpn_no).trim().toUpperCase()] = {
                     poc: c.poc1 || 'Unknown',
@@ -55,7 +61,7 @@ window.loadSalesCalendar = async function () {
         var summary = {};
         var details = {};
         
-        (salesRes.data || []).forEach(function(s) {
+        salesData.forEach(function(s) {
             if (!s.del_date) return;
             var dKey = String(s.del_date).split('T')[0];
             

@@ -120,24 +120,35 @@ window.loadDashboardData = async function (forceRefresh) {
     thirtyDaysAgoDate.setDate(thirtyDaysAgoDate.getDate() - 30);
     var thirtyDaysAgoStr = thirtyDaysAgoDate.toISOString();
 
-    const [
-      ordersRes, setupRes, deliveryRes, salesRes, paysRes, outstandingRes, customersRes, logsRes
-    ] = await Promise.all([
-      supa.from('orders').select('cpn_no, ord_d, ord_e, rate, amount, pending_qty, replace_qty'),
-      supa.from('setup').select('key, value').in('key', ['per day can count', 'lookup restrict can qty', 'minimum entry qty', 'per day onoff']),
-      supa.from('deliveries').select('cpn_no,act_d,act_e,ord_d,rate,default_rate,delivery_entered_at,door_delivery_link,status,door_qc,act_d_vj,act_d_nvj,act_e_vj,act_e_nvj'),
-      supa.from('sales').select('cpn_no, del_date, act_d, act_e, amount').lte('del_date', todayStartStr).order('del_date', { ascending: false }).limit(1000),
-      supa.from('pays').select('cpn_no, payment_date, amount').lte('payment_date', todayStartStr).order('payment_date', { ascending: false }).limit(1000),
-      supa.from('v_customer_outstanding').select('*'),
-      supa.from('ac_customers').select('cpn_no, final_status, pay_type, can_deposit, default_rate, created_at, inactive_reason, waiver_request, overdue_waiver'),
-      supa.from('crm_dormant_call_logs').select('previous_customer_status, new_customer_status, reason_for_dormancy').gte('created_at', thirtyDaysAgoStr)
-    ]);
+    const token = localStorage.getItem('wowdrops_admin_token');
+    if (!token) {
+      window.logoutAdmin("Session expired. Please sign in again.");
+      return;
+    }
 
-    // Error logging silently handles missing data
-    if (ordersRes.error) console.warn("Orders Query Warning:", ordersRes.error);
-    if (outstandingRes.error) console.warn("Outstanding Query Warning:", outstandingRes.error);
-    if (customersRes && customersRes.error) console.warn("Customers Query Warning:", customersRes.error);
-    if (logsRes && logsRes.error) console.warn("Logs Query Warning:", logsRes.error);
+    const { data: dashData, error: dashErr } = await supa.rpc('rpc_555_get_dashboard_data', {
+      p_session_token: token,
+      p_today_str: todayStartStr,
+      p_thirty_days_ago: thirtyDaysAgoStr
+    });
+
+    if (dashErr) throw dashErr;
+    if (!dashData || !dashData.success) {
+      if (dashData && dashData.error === 'INVALID_SESSION') {
+        window.logoutAdmin("Session expired. Please sign in again.");
+        return;
+      }
+      throw new Error(dashData?.error || "Failed to load dashboard metrics.");
+    }
+
+    const ordersRes = { data: dashData.orders || [] };
+    const setupRes = { data: dashData.setup || [] };
+    const deliveryRes = { data: dashData.deliveries || [] };
+    const salesRes = { data: dashData.sales || [] };
+    const paysRes = { data: dashData.pays || [] };
+    const outstandingRes = { data: dashData.outstanding || [] };
+    const customersRes = { data: dashData.customers || [] };
+    const logsRes = { data: dashData.logs || [] };
 
     // ----------------------------------------------------
     // A. CAPACITY & LIVE ORDERS
@@ -163,7 +174,7 @@ window.loadDashboardData = async function (forceRefresh) {
 
     var configMap = {};
     (setupRes.data || []).forEach(function (row) { configMap[row.key] = row.value; });
-    var totalAllowed = Number(configMap['PER_DAY_COUNT']) || 200;
+    var totalAllowed = Number(configMap['per day can count'] || configMap['PER_DAY_COUNT']) || 200;
     var physicalDemand = ordCans - ordPend;
     var available = totalAllowed - physicalDemand;
 
