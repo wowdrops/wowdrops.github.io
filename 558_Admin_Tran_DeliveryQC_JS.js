@@ -5,6 +5,35 @@ window.existingOrd2Data = {};
 window.activeQCTimerInterval = null;
 window.qcStartTime = 0;
 window.activeUploadContext = null;
+window.qcHandshakeReady = true;
+
+window.renderHandshakeBanner = function (hsStatus) {
+    var banner = document.getElementById('qc-handshake-banner');
+    if (!hsStatus || Object.keys(window.cachedQCBlocksData).length === 0) {
+        window.qcHandshakeReady = true;
+        if (banner) banner.classList.add('hidden');
+        return;
+    }
+
+    window.qcHandshakeReady = !!hsStatus.ready;
+    if (!banner) return;
+
+    banner.classList.remove('hidden');
+    if (window.qcHandshakeReady) {
+        var tripsLabel = (hsStatus.trip_ids && hsStatus.trip_ids.length > 0)
+            ? ' (Trip #' + hsStatus.trip_ids.join(', #') + ')'
+            : '';
+        banner.className = 'mx-2 mt-3 px-4 py-2.5 rounded-xl border text-xs font-black flex items-center justify-between gap-3 transition-colors bg-emerald-50 dark:bg-emerald-900/20 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300';
+        banner.innerHTML = '<span>✅ Godown Inward & Crew EOD Handshake Verified' + tripsLabel + ' — Ready for Sales Transfer</span>';
+    } else {
+        var issuesText = (hsStatus.issues && hsStatus.issues.length > 0)
+            ? hsStatus.issues.join(' • ')
+            : 'EOD Handshake or Godown Physical Inward incomplete.';
+        banner.className = 'mx-2 mt-3 px-4 py-2.5 rounded-xl border text-xs font-black flex items-center justify-between gap-3 transition-colors bg-rose-50 dark:bg-rose-900/30 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-300';
+        banner.innerHTML = '<span>⛔ Transfer Locked: ' + issuesText + '</span>' +
+            '<button onclick="window.loadDeliveryQCData()" class="shrink-0 bg-white dark:bg-slate-800 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest hover:bg-rose-100 dark:hover:bg-rose-900/50 transition">Re-Check</button>';
+    }
+};
 
 window.startQCTimer = function (actionLabel) {
     var timerBadge = document.getElementById('qc-live-timer');
@@ -109,6 +138,7 @@ window.loadDeliveryQCData = async function (filterArg) {
 
         if (!delData || delData.length === 0) {
             window.stopQCTimer('Loaded', false);
+            window.renderHandshakeBanner(null);
             document.getElementById('qc-count-total').innerText = '0';
             document.getElementById('qc-count-finished').innerText = '0';
             document.getElementById('qc-count-pending').innerText = '0';
@@ -182,6 +212,7 @@ window.loadDeliveryQCData = async function (filterArg) {
         }
 
         window.sortBlocks();
+        window.renderHandshakeBanner(res.handshake_status);
         window.checkTransferReady();
 
         if (filterArg && ['ALL', 'VERIFIED', 'PENDING'].includes(filterArg.toUpperCase())) {
@@ -1070,12 +1101,25 @@ window.toggleAllVerifiedBlocks = function (mainCheckbox) {
 window.checkTransferReady = function () {
     var transferBtn = document.getElementById('btn-transfer-sales');
     var count = window.selectedBlocks.length;
-    if (count > 0) {
-        transferBtn.disabled = false; transferBtn.classList.replace('bg-slate-400', 'bg-emerald-600'); transferBtn.classList.replace('dark:bg-slate-600', 'dark:bg-emerald-600'); transferBtn.classList.remove('cursor-not-allowed');
+    var canTransfer = (count > 0) && window.qcHandshakeReady;
+
+    if (canTransfer) {
+        transferBtn.disabled = false;
+        transferBtn.classList.replace('bg-slate-400', 'bg-emerald-600');
+        transferBtn.classList.replace('dark:bg-slate-600', 'dark:bg-emerald-600');
+        transferBtn.classList.remove('cursor-not-allowed');
+        transferBtn.innerHTML = '<svg class="w-4 h-4 md:w-5 md:h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> Process <span class="hidden sm:inline">Selected</span> (' + count + ')';
     } else {
-        transferBtn.disabled = true; transferBtn.classList.replace('bg-emerald-600', 'bg-slate-400'); transferBtn.classList.replace('dark:bg-emerald-600', 'dark:bg-slate-600'); transferBtn.classList.add('cursor-not-allowed');
+        transferBtn.disabled = true;
+        transferBtn.classList.replace('bg-emerald-600', 'bg-slate-400');
+        transferBtn.classList.replace('dark:bg-emerald-600', 'dark:bg-slate-600');
+        transferBtn.classList.add('cursor-not-allowed');
+        if (count > 0 && !window.qcHandshakeReady) {
+            transferBtn.innerHTML = '🔒 Handshake Pending (' + count + ')';
+        } else {
+            transferBtn.innerHTML = '<svg class="w-4 h-4 md:w-5 md:h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> Process <span class="hidden sm:inline">Selected</span> (' + count + ')';
+        }
     }
-    transferBtn.innerHTML = '<svg class="w-4 h-4 md:w-5 md:h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg> Process <span class="hidden sm:inline">Selected</span> (' + count + ')';
 };
 
 window.toggleBlockSelection = function (checkbox, blockId) {
